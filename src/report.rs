@@ -413,7 +413,9 @@ fn loop_rows(n: &Numbers) -> Vec<Row> {
     let unit = |value: fn(&UnitTime) -> Duration| {
         n.probe_loop.clone().and_then(|l| {
             let unit = l.unit.as_ref().map(value).map(Value::Short);
-            unit.ok_or(Missing::Skipped("no unit of work could be timed without an interruption"))
+            unit.ok_or(Missing::Skipped(
+                "nothing was timed: always interrupted, or left out under a very small CPU limit",
+            ))
         })
     };
     vec![
