@@ -641,6 +641,13 @@ fn work_that_is_slower_in_the_whole_window_is_unclear() {
 }
 
 #[test]
+fn a_size_that_is_not_known_is_not_printed_as_zero() {
+    let r = Window { loop_best_us: 7_000, loop_p90_us: 7_100, ..QUIET }.report();
+    let json = json(&r);
+    assert!(json.contains("\"sizes_seconds\":{\"work_rate_low\":null}"), "{json}");
+}
+
+#[test]
 fn a_waiting_loop_without_pressure_files_is_described_correctly() {
     let r = Window { loop_wait: 900, ..QUIET }.report_with(|s| s.cpu_pressure = unreadable());
     assert!(unclear(&r).contains(&Unclear::LoopWaited), "{r:?}");

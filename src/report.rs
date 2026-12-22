@@ -517,7 +517,8 @@ fn measured(scope: &Scope) -> String {
     }
 }
 
-/// One JSON object. Missing numbers are `null`, with the reason under `missing`.
+/// One JSON object. Missing numbers are `null`, with the reason under `missing`. A size that is not
+/// known is `null` too.
 #[must_use]
 pub fn json(r: &Report) -> String {
     let list = |items: Vec<String>| {
@@ -527,6 +528,9 @@ pub fn json(r: &Report) -> String {
     let sizes = sizes.chain(r.unclear.iter().map(|f| (f.what.id(), f.size)));
     let sizes: Vec<_> = sizes
         .map(|(id, s)| {
+            if s.at_most.is_zero() {
+                return format!("{}:null", quote(id));
+            }
             let (low, high) = (s.at_least.as_secs_f64(), s.at_most.as_secs_f64());
             format!("{}:[{low:.3},{high:.3}]", quote(id))
         })
