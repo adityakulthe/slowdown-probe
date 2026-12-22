@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::sample::{Missing, Pressure, Reading, Sample, Throttle, UnitTime};
+use crate::sample::{Limit, Missing, Pressure, Reading, Sample, Throttle, UnitTime};
 
 /// A cause the numbers support.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +66,7 @@ pub struct LoopDelta {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Numbers {
     pub window: Duration,
-    pub limit_millicores: Reading<Option<u64>>,
+    pub limit: Reading<Option<Limit>>,
     pub used: Reading<Duration>,
     pub throttle: Reading<Throttle>,
     /// Throttled by a limit above this container.
@@ -293,7 +293,7 @@ fn measure(before: &Sample, after: &Sample) -> Numbers {
     });
     Numbers {
         window,
-        limit_millicores: after.limit_millicores.clone(),
+        limit: after.limit.clone(),
         used,
         throttle,
         throttled_above,

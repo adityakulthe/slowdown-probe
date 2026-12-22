@@ -6,7 +6,7 @@ use std::time::Duration;
 use slowdown_probe::classify::{classify, Cause, Report, Unclear, Verdict};
 use slowdown_probe::report::text;
 use slowdown_probe::sample::{
-    CpuTime, Loop, Missing, Pressure, Reading, Sample, Throttle, UnitTime,
+    CpuTime, Limit, Loop, Missing, Pressure, Reading, Sample, Scope, Throttle, UnitTime, Weight,
 };
 
 const fn ms(n: u64) -> Duration {
@@ -27,6 +27,8 @@ struct Window {
     loop_wait: u64,
     loop_p90_us: u64,
 }
+
+const HALF_A_CORE: Limit = Limit { quota: ms(50), period: ms(100) };
 
 const QUIET: Window = Window {
     used: 100,
@@ -54,6 +56,7 @@ impl Window {
             let per_cpu = CpuTime {
                 busy: start + ms(busy) / 2,
                 idle: start + ms(idle) / 2,
+                irq: start,
                 steal: ms(self.steal_before + steal) / 2,
             };
             Ok(BTreeMap::from([(0, per_cpu), (3, per_cpu)]))
@@ -63,7 +66,12 @@ impl Window {
             at: ms(1_000),
             host: host(0, 0, 0),
             used: Ok(start),
-            limit_millicores: Ok(Some(500)),
+            limit: Ok(Some(HALF_A_CORE)),
+            weight: Ok(Weight { value: 100, default: 100 }),
+            scope: Scope::Container,
+            throttle_inside: Ok(BTreeMap::new()),
+            memory_pressure: Ok(Pressure { some: start, full: Some(start) }),
+            disk_operations: Ok(900),
             throttle: Ok(Throttle { periods: 50, throttled_periods: 7, time: start }),
             throttled_any_level: self.throttled_any_level.map(|_| start).ok_or_else(no_field),
             cpu_pressure: Ok(Pressure { some: start, full: self.cpu_full.map(|_| start) }),
@@ -74,7 +82,12 @@ impl Window {
             at: ms(11_000),
             host: host(busy, 20_000 - busy - self.steal, self.steal),
             used: Ok(start + ms(self.used)),
-            limit_millicores: Ok(Some(500)),
+            limit: Ok(Some(HALF_A_CORE)),
+            weight: Ok(Weight { value: 100, default: 100 }),
+            scope: Scope::Container,
+            throttle_inside: Ok(BTreeMap::new()),
+            memory_pressure: Ok(Pressure { some: start, full: Some(start) }),
+            disk_operations: Ok(900),
             throttle: Ok(Throttle {
                 periods: 150,
                 throttled_periods: 7 + self.throttled.div_ceil(100),
@@ -95,7 +108,13 @@ impl Window {
             probe_loop: Ok(Loop {
                 on_cpu: ms(200),
                 waiting: ms(self.loop_wait),
-                unit: Some(UnitTime { best: ms(5), p90: Duration::from_micros(self.loop_p90_us) }),
+                unit: Some(UnitTime {
+                    count: 40,
+                    planned: ms(5),
+                    best: ms(5),
+                    p90: Duration::from_micros(self.loop_p90_us),
+                }),
+                slept: ms(9_790),
             }),
         };
         (before, after)

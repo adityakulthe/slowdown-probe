@@ -20,6 +20,8 @@ pub enum Missing {
     RootCgroup,
     /// cgroup v1 does not have this number.
     CgroupV1,
+    /// The probe chose not to measure it.
+    Skipped(&'static str),
     /// A counter was smaller at the end of the window than at the start.
     WentBackwards(&'static str),
     /// The numbers contradict each other, so the source is probably simulated.
@@ -39,7 +41,7 @@ impl fmt::Display for Missing {
             }
             Self::CgroupV1 => f.write_str("cgroup v1 does not report it"),
             Self::WentBackwards(what) => write!(f, "{what} went backwards during the window"),
-            Self::Implausible(why) => f.write_str(why),
+            Self::Implausible(why) | Self::Skipped(why) => f.write_str(why),
         }
     }
 }
@@ -49,16 +51,42 @@ impl std::error::Error for Missing {}
 /// A number, or the reason it is not available.
 pub type Reading<T> = Result<T, Missing>;
 
+/// What the measured cgroup stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    /// The top cgroup this container can see, so everything inside the container is counted.
+    Container,
+    /// Only this cgroup. The rest of the container, if there is more, looks like "others".
+    Part(String),
+}
+
 /// One CPU's counters from `/proc/stat`. Guest time is already part of `busy`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CpuTime {
+    /// Programs and the kernel working for them.
     pub busy: Duration,
+    /// Interrupt work (irq and softirq). It may be for this container's own network or disk use.
+    pub irq: Duration,
     /// Idle plus iowait, which the kernel documents as not reliable by itself.
     pub idle: Duration,
     pub steal: Duration,
 }
 
-/// Counters for a container's own CPU limit.
+/// A CPU limit: `quota` of CPU time in every `period`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limit {
+    pub quota: Duration,
+    pub period: Duration,
+}
+
+/// The CPU share when the host is full: `cpu.weight`, or `cpu.shares` in cgroup v1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Weight {
+    pub value: u64,
+    pub default: u64,
+}
+
+/// Counters for one CPU limit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Throttle {
     pub periods: u64,
@@ -76,11 +104,13 @@ pub struct Pressure {
     pub full: Option<Duration>,
 }
 
-/// Counters of the probe's own fixed-work loop.
+/// Counters of the probe's own thread.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Loop {
     pub on_cpu: Duration,
     pub waiting: Duration,
+    /// Time the probe asked to sleep.
+    pub slept: Duration,
     /// `None` until at least one unit was timed cleanly.
     pub unit: Option<UnitTime>,
 }
@@ -88,6 +118,10 @@ pub struct Loop {
 /// Time for one unit of the fixed work, with queue time taken out.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UnitTime {
+    /// How many units were timed.
+    pub count: u32,
+    /// What one unit took when the work was sized, before the first window.
+    pub planned: Duration,
     pub best: Duration,
     /// 90th percentile.
     pub p90: Duration,
@@ -98,15 +132,22 @@ pub struct UnitTime {
 pub struct Sample {
     /// Monotonic clock.
     pub at: Duration,
+    pub scope: Scope,
     /// Only the CPUs this container may use.
     pub host: Reading<BTreeMap<u32, CpuTime>>,
     pub used: Reading<Duration>,
-    /// CPU limit in thousandths of a core. `None` means no limit on this container.
-    pub limit_millicores: Reading<Option<u64>>,
+    /// `None` means no limit on this container.
+    pub limit: Reading<Option<Limit>>,
+    pub weight: Reading<Weight>,
     pub throttle: Reading<Throttle>,
+    /// Limits on cgroups below the measured one, with the length of their period.
+    pub throttle_inside: Reading<BTreeMap<PathBuf, (Throttle, Duration)>>,
     /// `cpu.stat.local`: throttled by this container's limit or by one set above it.
     pub throttled_any_level: Reading<Duration>,
     pub cpu_pressure: Reading<Pressure>,
     pub io_pressure: Reading<Pressure>,
+    pub memory_pressure: Reading<Pressure>,
+    /// Finished and started disk operations, from `io.stat`.
+    pub disk_operations: Reading<u64>,
     pub probe_loop: Reading<Loop>,
 }

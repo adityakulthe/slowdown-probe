@@ -100,8 +100,13 @@ fn thread_totals(source: &Source, units: &[Duration]) -> Reading<Loop> {
     let mut sorted = units.to_vec();
     sorted.sort_unstable();
     let p90 = sorted.get(sorted.len() * 9 / 10).copied();
-    let unit = sorted.first().copied().zip(p90).map(|(best, p90)| UnitTime { best, p90 });
-    Ok(Loop { on_cpu, waiting, unit })
+    let unit = sorted.first().copied().zip(p90).map(|(best, p90)| UnitTime {
+        count: u32::try_from(units.len()).unwrap_or(u32::MAX),
+        planned: UNIT,
+        best,
+        p90,
+    });
+    Ok(Loop { on_cpu, waiting, slept: Duration::ZERO, unit })
 }
 
 #[cfg(test)]

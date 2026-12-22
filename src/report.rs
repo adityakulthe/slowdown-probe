@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use crate::classify::{matters, no_full_line, share, Cause, Numbers, Report, Unclear, Verdict};
-use crate::sample::{Missing, Reading};
+use crate::sample::{Limit, Missing, Reading};
 
 impl Verdict {
     #[must_use]
@@ -205,11 +205,7 @@ fn rows(n: &Numbers) -> Vec<(&'static str, &'static str, Reading<Value>)> {
     let full = cpu.clone().and_then(|p| p.full.map(Value::Seconds).ok_or_else(no_full_line));
     vec![
         ("cpu_used_seconds", "CPU time used by this container", seconds(&n.used)),
-        (
-            "cpu_limit_cores",
-            "CPU limit on this container",
-            n.limit_millicores.clone().map(Value::Limit),
-        ),
+        ("cpu_limit_cores", "CPU limit on this container", n.limit.clone().map(Value::Limit)),
         (
             "own_limit_paused_seconds",
             "Paused by its own limit, summed over CPUs",
@@ -266,8 +262,8 @@ enum Value {
     Seconds(Duration),
     Short(Duration),
     Count(u64),
-    /// Thousandths of a core. `None` is "no limit".
-    Limit(Option<u64>),
+    /// `None` is "no limit".
+    Limit(Option<Limit>),
 }
 
 impl Value {
@@ -276,7 +272,7 @@ impl Value {
         match self {
             Self::Seconds(d) | Self::Short(d) => Some(format!("{:.6}", d.as_secs_f64())),
             Self::Count(n) => Some(n.to_string()),
-            Self::Limit(m) => m.map(|m| format!("{}.{:03}", m / 1_000, m % 1_000)),
+            Self::Limit(l) => l.map(|l| format!("{:.3}", share(l.quota, l.period))),
         }
     }
 
@@ -288,7 +284,7 @@ impl Value {
             Self::Short(d) => format!("{:.2} ms", d.as_secs_f64() * 1_000.0),
             Self::Count(n) => n.to_string(),
             Self::Limit(None) => "none".into(),
-            Self::Limit(Some(m)) => format!("{}.{:03} cores", m / 1_000, m % 1_000),
+            Self::Limit(Some(l)) => format!("{:.3} cores", share(l.quota, l.period)),
         }
     }
 }
