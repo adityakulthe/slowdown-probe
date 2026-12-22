@@ -82,9 +82,16 @@ pub struct Pressure {
 pub struct Loop {
     pub on_cpu: Duration,
     pub waiting: Duration,
-    /// Time for one unit of work with queue time taken out: best and 90th percentile so far.
-    pub unit_best: Duration,
-    pub unit_p90: Duration,
+    /// `None` until at least one unit was timed cleanly.
+    pub unit: Option<UnitTime>,
+}
+
+/// Time for one unit of the fixed work, with queue time taken out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnitTime {
+    pub best: Duration,
+    /// 90th percentile.
+    pub p90: Duration,
 }
 
 /// Everything read at one moment. Times are totals since some fixed start.

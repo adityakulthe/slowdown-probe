@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use slowdown_probe::classify::{classify, Cause, Report, Unclear, Verdict};
-use slowdown_probe::sample::{CpuTime, Loop, Missing, Pressure, Reading, Sample, Throttle};
+use slowdown_probe::sample::{
+    CpuTime, Loop, Missing, Pressure, Reading, Sample, Throttle, UnitTime,
+};
 
 const fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -93,8 +95,7 @@ impl Window {
             probe_loop: Ok(Loop {
                 on_cpu: ms(200),
                 waiting: ms(self.loop_wait),
-                unit_best: ms(5),
-                unit_p90: Duration::from_micros(self.loop_p90_us),
+                unit: Some(UnitTime { best: ms(5), p90: Duration::from_micros(self.loop_p90_us) }),
             }),
         };
         (before, after)
@@ -196,6 +197,44 @@ fn own_threads_competing_are_not_blamed_on_the_host() {
         Window { used: 19_800, others: 100, cpu_some: 9_900, cpu_full: Some(60), ..QUIET }.report();
     assert_eq!(r.verdict, Verdict::CannotTell, "{r:?}");
     assert_eq!(r.unclear, [Unclear::OwnThreadsCompeting]);
+}
+
+#[test]
+fn neighbour_that_fills_a_whole_cpu_is_found() {
+    // From a real run: the kernel put both of our threads on one CPU and the neighbour on the
+    // other. Our threads then wait for each other, but only because the other CPU was taken.
+    let r = Window { used: 10_000, others: 9_900, cpu_some: 9_990, cpu_full: Some(0), ..QUIET }
+        .report();
+    assert_eq!(r.causes, [Cause::OthersOnHost], "{r:?}");
+    assert_eq!(r.unclear, [Unclear::OwnThreadsCompeting]);
+}
+
+#[test]
+fn a_neighbour_is_not_blamed_for_queues_while_a_cpu_was_free() {
+    let r = Window { used: 10_000, others: 5_000, cpu_some: 5_000, cpu_full: Some(0), ..QUIET }
+        .report();
+    assert_eq!(r.causes.len(), 0, "{r:?}");
+    assert_eq!(r.unclear, [Unclear::OwnThreadsCompeting]);
+}
+
+#[test]
+fn limit_that_may_hide_a_neighbour_says_so() {
+    // From a real run with both. The pauses add up over two CPUs to more than the wait.
+    let both = Window {
+        used: 5_020,
+        others: 14_980,
+        throttled: 9_990,
+        throttled_any_level: Some(9_990),
+        cpu_some: 7_750,
+        cpu_full: Some(7_700),
+        ..QUIET
+    };
+    let r = both.report();
+    assert_eq!(r.causes, [Cause::OwnCpuLimit], "{r:?}");
+    assert_eq!(r.unclear, [Unclear::MixedWithLimit]);
+
+    let r = Window { others: 0, ..both }.report();
+    assert_eq!(r.unclear, [], "nobody else was there: {r:?}");
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::classify::{classify, Report};
 use crate::read::Source;
-use crate::sample::{Loop, Missing, Reading};
+use crate::sample::{Loop, Missing, Reading, UnitTime};
 
 const UNIT: Duration = Duration::from_millis(5);
 /// One unit per period costs about 2% of one CPU.
@@ -75,11 +75,21 @@ pub fn measure(source: &Source, work: Work, window: Duration) -> Report {
 }
 
 /// Time for one unit without the time spent queued for a CPU.
-fn one_unit(source: &Source, work: Work) -> Reading<Duration> {
-    let (_, queued_before) = source.this_thread()?;
+///
+/// The queue counter and the clock cannot be read at the same instant. When the thread loses the
+/// CPU between the two reads, that wait would be taken off the wrong interval, so such a unit is
+/// dropped. The loop's total waiting time still includes it.
+fn one_unit(source: &Source, work: Work) -> Option<Duration> {
+    let outer = Instant::now();
+    let (_, queued_before) = source.this_thread().ok()?;
     let wall = work.run();
-    let (_, queued_after) = source.this_thread()?;
-    Ok(wall.saturating_sub(queued_after.saturating_sub(queued_before)))
+    let (_, queued_after) = source.this_thread().ok()?;
+    clean_unit(wall, outer.elapsed(), queued_after.checked_sub(queued_before)?)
+}
+
+fn clean_unit(wall: Duration, with_reads: Duration, queued: Duration) -> Option<Duration> {
+    const READS_MAX: Duration = Duration::from_micros(500);
+    (with_reads.saturating_sub(wall) <= READS_MAX).then(|| wall.checked_sub(queued)).flatten()
 }
 
 fn thread_totals(source: &Source, units: &[Duration]) -> Reading<Loop> {
@@ -89,7 +99,21 @@ fn thread_totals(source: &Source, units: &[Duration]) -> Reading<Loop> {
     }
     let mut sorted = units.to_vec();
     sorted.sort_unstable();
-    let unit_best = sorted.first().copied().unwrap_or_default();
-    let unit_p90 = sorted.get(sorted.len() * 9 / 10).copied().unwrap_or_default();
-    Ok(Loop { on_cpu, waiting, unit_best, unit_p90 })
+    let p90 = sorted.get(sorted.len() * 9 / 10).copied();
+    let unit = sorted.first().copied().zip(p90).map(|(best, p90)| UnitTime { best, p90 });
+    Ok(Loop { on_cpu, waiting, unit })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_between_the_two_reads_drops_the_unit() {
+        let ms = Duration::from_millis;
+        assert_eq!(clean_unit(ms(9), ms(9), ms(4)), Some(ms(5)));
+        // Seen in a real run: the 8 ms wait was not inside the 5 ms of work.
+        assert_eq!(clean_unit(ms(5), ms(13), ms(8)), None);
+        assert_eq!(clean_unit(ms(9), ms(13), ms(8)), None);
+    }
 }

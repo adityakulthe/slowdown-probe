@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use crate::classify::{share, Cause, Numbers, Report, Unclear, Verdict};
-use crate::sample::Reading;
+use crate::sample::{Missing, Reading};
 
 impl Verdict {
     #[must_use]
@@ -81,6 +81,7 @@ impl Unclear {
             Self::OwnThreadsCompeting => "own_threads_competing",
             Self::OutsideNotIdentified => "outside_not_identified",
             Self::WaitNotSplit => "wait_not_split",
+            Self::MixedWithLimit => "mixed_with_limit",
             Self::LoopWaited => "loop_waited",
             Self::WorkRateVaried => "work_rate_varied",
             Self::SignalsMissing => "signals_missing",
@@ -91,11 +92,17 @@ impl Unclear {
         match self {
             Self::OwnThreadsCompeting => {
                 "Some of the CPU wait happened while this container was itself running on the same \
-                 CPU. Its own threads were probably waiting for each other."
+                 CPU, so its own threads waited for each other. Either it has more busy threads \
+                 than CPUs, or others left it too few CPUs."
             }
             Self::OutsideNotIdentified => {
                 "Something outside kept this container off a CPU, but the numbers do not show \
                  whether it was other work or a CPU limit that is not visible from here."
+            }
+            Self::MixedWithLimit => {
+                "The host's CPUs were also busy with other work. Waits because of that overlap \
+                 with the limit's pauses, so this tool cannot say if others slowed the container \
+                 as well."
             }
             Self::WaitNotSplit => {
                 "There was CPU wait, but this kernel does not report whether it came from inside \
@@ -148,6 +155,9 @@ fn rows(n: &Numbers) -> Vec<(&'static str, &'static str, Reading<Value>)> {
     let throttle = n.throttle.as_ref().map_err(Clone::clone);
     let host = n.host.as_ref().map_err(Clone::clone);
     let work = n.probe_loop.as_ref().map_err(Clone::clone);
+    let unit = n.probe_loop.as_ref().map_err(Clone::clone).and_then(|l| {
+        l.unit.ok_or(Missing::Implausible("no unit of work could be timed without an interruption"))
+    });
     let cpu = n.cpu_pressure.as_ref().map_err(Clone::clone);
     vec![
         ("cpu_used_seconds", "CPU time used by this container", seconds(&n.used)),
@@ -191,18 +201,14 @@ fn rows(n: &Numbers) -> Vec<(&'static str, &'static str, Reading<Value>)> {
         (
             "loop_waited_seconds",
             "Probe loop: waited for a CPU",
-            work.clone().map(|l| Value::Seconds(l.waiting)),
+            work.map(|l| Value::Seconds(l.waiting)),
         ),
         (
             "loop_unit_best_seconds",
             "Probe loop: best time for one unit",
-            work.clone().map(|l| Value::Short(l.unit_best)),
+            unit.clone().map(|u| Value::Short(u.best)),
         ),
-        (
-            "loop_unit_p90_seconds",
-            "Probe loop: 90th percentile",
-            work.map(|l| Value::Short(l.unit_p90)),
-        ),
+        ("loop_unit_p90_seconds", "Probe loop: 90th percentile", unit.map(|u| Value::Short(u.p90))),
     ]
 }
 

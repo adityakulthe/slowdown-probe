@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::sample::{Missing, Pressure, Reading, Sample, Throttle};
+use crate::sample::{Missing, Pressure, Reading, Sample, Throttle, UnitTime};
 
 /// A cause the numbers support.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +23,8 @@ pub enum Unclear {
     OwnThreadsCompeting,
     /// Something outside held the CPU: other work, or a limit that is not visible from here.
     OutsideNotIdentified,
+    /// Limit pauses and other waits overlap, and the host was busy with other work as well.
+    MixedWithLimit,
     /// The kernel does not say whether the wait came from inside or outside.
     WaitNotSplit,
     /// The probe's own loop waited although the container's pressure is low.
@@ -57,8 +59,7 @@ pub struct HostDelta {
 pub struct LoopDelta {
     pub on_cpu: Duration,
     pub waiting: Duration,
-    pub unit_best: Duration,
-    pub unit_p90: Duration,
+    pub unit: Option<UnitTime>,
 }
 
 /// The change of every signal over the window.
@@ -141,7 +142,7 @@ pub fn classify(before: &Sample, after: &Sample) -> Report {
         if waited && !cpu_explained && unclear.is_empty() {
             unclear.push(Unclear::LoopWaited);
         }
-        let varied = share(l.unit_p90, l.unit_best) >= WORK_RATE_SPREAD;
+        let varied = l.unit.is_some_and(|u| share(u.p90, u.best) >= WORK_RATE_SPREAD);
         if varied && causes.is_empty() && unclear.is_empty() {
             unclear.push(Unclear::WorkRateVaried);
         }
@@ -252,8 +253,7 @@ fn measure(before: &Sample, after: &Sample) -> Numbers {
         Ok(LoopDelta {
             on_cpu: since(b.on_cpu, a.on_cpu, "loop CPU time")?,
             waiting: since(b.waiting, a.waiting, "loop wait time")?,
-            unit_best: a.unit_best,
-            unit_p90: a.unit_p90,
+            unit: a.unit,
         })
     });
     Numbers {
