@@ -3,10 +3,15 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use crate::classify::{matters, no_full_line, share, Cause, Numbers, Report, Unclear, Verdict};
-use crate::sample::{Limit, Missing, Reading};
+use crate::classify::{
+    no_full_line, share, Cause, HostDelta, Numbers, Range, Report, Unclear, Verdict, UNITS_NEEDED,
+};
+use crate::sample::{Limit, Loop, Missing, Reading, Scope, UnitTime, Weight};
 
 impl Verdict {
+    pub const ALL: [Self; 4] =
+        [Self::CauseFound, Self::PartlyExplained, Self::NoSlowdownSeen, Self::CannotTell];
+
     #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
@@ -58,12 +63,14 @@ impl Cause {
         match self {
             Self::OthersOnHost => {
                 "Work in this container was ready to run, but a CPU was busy with something \
-                 outside it. That can be another container or the host's own work; this tool \
-                 cannot say which."
+                 outside it. That can be another container or the host's own work, even work the \
+                 host does for this container's disk or network. It does not mean that this \
+                 container got less than its share: the CPU weight below sets that share."
             }
             Self::OwnCpuLimit => {
                 "The kernel paused this container because it used up its CPU limit. \
-                 A neighbour does not cause this."
+                 The pause itself comes from the limit, not from a full host. Work that others \
+                 delayed earlier can still make it reach the limit."
             }
             Self::LimitInside => {
                 "The kernel paused a group of programs inside this container because that group \
@@ -84,7 +91,8 @@ impl Cause {
             Self::HypervisorSteal => {
                 "The machine under this container is virtual and did not get all the CPU time it \
                  asked for. The cause can be other virtual machines or a cap on this one. The lost \
-                 time is counted for the whole machine, so it may have hit other work on it."
+                 time is counted for the whole machine. The size here is an estimate: this \
+                 container's part by its share of the CPU use."
             }
         }
     }
@@ -112,6 +120,29 @@ impl Unclear {
         }
     }
 
+    /// For the first line.
+    const fn title(self) -> &'static str {
+        match self {
+            Self::OwnThreadsCompeting => "its own threads waited for each other",
+            Self::OwnThreadsOrOthers => {
+                "its own threads waited for each other, maybe because others used the other CPUs"
+            }
+            Self::OutsideNotIdentified => "others or a CPU limit that is not visible from here",
+            Self::LimitNotSized => "a CPU limit paused it, but it is not known for how long",
+            Self::MixedWithLimit => "others may have added to the limit's pauses",
+            Self::WaitNotSplit => "work waited for a CPU, from inside or outside",
+            Self::AveragedOverCpus => "the low average over all CPUs may hide a longer wait on one",
+            Self::OnlyPartMeasured => "only a part of this container could be measured",
+            Self::OnlyProbeRan => "nothing but this probe ran",
+            Self::IoWithoutDisk => "work waited for I/O, but there was no matching disk traffic",
+            Self::ProbeDidNotRun => "the probe itself did not run for a while",
+            Self::LoopWaited => "the probe's own loop waited for a CPU",
+            Self::WorkRateVaried => "the same work took much longer at some moments",
+            Self::WorkRateLow => "the same work took longer than when the probe started",
+            Self::SignalsMissing => "some numbers could not be read",
+        }
+    }
+
     const fn meaning(self) -> &'static str {
         match self {
             Self::OwnThreadsCompeting => {
@@ -119,9 +150,19 @@ impl Unclear {
                  CPU, so its own threads waited for each other. Either it has more busy threads \
                  than CPUs, or others left it too few CPUs."
             }
+            Self::OwnThreadsOrOthers => {
+                "Threads of this container waited while another of its threads ran on the same CPU. \
+                 It may have more busy threads than CPUs. But others used a good part of the CPUs \
+                 and almost nothing was free, so they may have forced its threads together."
+            }
             Self::OutsideNotIdentified => {
                 "Something outside kept this container off a CPU, but the numbers do not show \
-                 whether it was other work or a CPU limit that is not visible from here."
+                 whether it was other work or a CPU limit that is not visible from here. Kernels \
+                 before 6.6 do not show a limit that is set above the container."
+            }
+            Self::LimitNotSized => {
+                "A CPU limit paused this container, but the kernel only gives the sum over all \
+                 CPUs. So it is not known how much of the wait came from the limit."
             }
             Self::MixedWithLimit => {
                 "The host's CPUs were also busy with other work. Waits because of that overlap \
@@ -132,23 +173,43 @@ impl Unclear {
                 "There was CPU wait, but this kernel does not report whether it came from inside \
                  or outside the container."
             }
+            Self::AveragedOverCpus => {
+                "The kernel gives the average wait over all CPUs that this container used. The \
+                 average is low, but one thread on one CPU may have waited up to this long."
+            }
+            Self::OnlyPartMeasured => {
+                "Only the cgroup named below could be measured, not the whole container. What held \
+                 the CPU can be another part of this same container, so others on the host and \
+                 limits above are not blamed."
+            }
+            Self::OnlyProbeRan => {
+                "Only this probe ran in the container, so the wait is its own. It says nothing \
+                 about an application. Measure again while the application works."
+            }
+            Self::IoWithoutDisk => {
+                "The kernel counted this as waiting for I/O, but there were too few disk \
+                 operations to explain it, or they could not be counted. Threads that wait for new \
+                 requests with io_uring look like this too."
+            }
+            Self::ProbeDidNotRun => {
+                "For this long the probe neither ran, slept nor waited for a CPU. The container \
+                 may have been frozen, or the machine suspended."
+            }
             Self::LoopWaited => {
-                "The probe's own small work loop had to wait for a CPU, but the container's \
-                 pressure numbers do not show a matching wait."
+                "The probe's own small work loop had to wait for a CPU, and the container's own \
+                 threads do not explain that. Whether other work here was delayed as well is not \
+                 known."
             }
             Self::WorkRateVaried => {
                 "The same small piece of work took much longer at some moments, with no recorded \
                  wait. Unreported steal, a shared CPU core or a changing clock speed can all do \
                  this, and they look the same from here."
             }
-            Self::OwnThreadsOrOthers
-            | Self::LimitNotSized
-            | Self::AveragedOverCpus
-            | Self::OnlyPartMeasured
-            | Self::OnlyProbeRan
-            | Self::IoWithoutDisk
-            | Self::ProbeDidNotRun
-            | Self::WorkRateLow => "",
+            Self::WorkRateLow => {
+                "The same small piece of work took longer in the whole window than when the probe \
+                 sized it at the start. Unreported steal, a shared CPU core or a lower clock speed \
+                 can all do this."
+            }
             Self::SignalsMissing => {
                 "Some numbers could not be read (listed below), so other causes cannot be ruled \
                  out."
@@ -157,135 +218,218 @@ impl Unclear {
     }
 }
 
-/// How much of the window a cause covers, in words.
-fn size(cause: Cause, n: &Numbers) -> Option<String> {
-    let window = n.window.as_secs_f64();
-    let seconds = |d: Duration| format!("{:.2} s of the {window:.1} s", d.as_secs_f64());
-    match cause {
-        Cause::OthersOnHost => {
-            let direct = n.outside_wait.as_ref().ok().filter(|w| matters(**w, n));
-            let others = n.others.as_ref().ok();
-            direct.map(|w| format!("At least {}.", seconds(*w))).or_else(|| {
-                others.map(|o| {
-                    format!(
-                        "Its threads queued while others used {:.2} s of CPU time and no CPU was \
-                         free, so the exact share is not known.",
-                        o.as_secs_f64()
-                    )
-                })
-            })
-        }
-        Cause::OwnCpuLimit => n.throttle.as_ref().ok().map(|t| {
-            format!("It was paused in {} of {} limit periods.", t.throttled_periods, t.periods)
-        }),
-        Cause::LimitInside | Cause::MemoryWait => None,
-        Cause::CpuLimitAbove => n
-            .throttled_above
-            .as_ref()
-            .ok()
-            .map(|d| format!("Paused for {:.2} s, added up over all CPUs.", d.as_secs_f64())),
-        Cause::DiskWait => {
-            n.io_pressure.as_ref().ok().map(|p| format!("About {}.", seconds(p.some)))
-        }
-        Cause::HypervisorSteal => n
-            .host
-            .as_ref()
-            .ok()
-            .map(|h| format!("{:.2} s, added up over {} CPUs.", h.steal.as_secs_f64(), h.cpus)),
+fn seconds(d: Duration) -> String {
+    let d = d.as_secs_f64();
+    if d < 1.0 {
+        format!("{d:.2}")
+    } else {
+        format!("{d:.1}")
     }
 }
 
-fn own_queue(n: &Numbers) -> Option<Duration> {
-    let p = n.cpu_pressure.as_ref().ok()?;
-    Some(p.some.saturating_sub(p.full?))
+/// A size in words, or `None` when it is not known.
+fn size(r: Range) -> Option<String> {
+    let (low, high) = (seconds(r.at_least), seconds(r.at_most));
+    if r.at_most.is_zero() {
+        None
+    } else if low == high {
+        Some(format!("{high} s"))
+    } else if r.at_least.is_zero() {
+        Some(format!("up to {high} s"))
+    } else {
+        Some(format!("{low} to {high} s"))
+    }
+}
+
+/// Every cause and every doubt in one list, largest first.
+fn findings(r: &Report) -> Vec<(String, Range)> {
+    let causes = r.causes.iter().map(|f| (f.what.title().to_owned(), f.size));
+    let unclear = r.unclear.iter().map(|f| (format!("not clear: {}", f.what.title()), f.size));
+    let mut all: Vec<_> = causes.chain(unclear).collect();
+    all.sort_by_key(|(_, size)| std::cmp::Reverse(size.at_most));
+    all
 }
 
 /// Facts a reader needs in order not to read too much into the numbers.
-fn notes(r: &Report) -> Vec<&'static str> {
+fn notes(r: &Report) -> Vec<String> {
+    let n = &r.numbers;
     let mut notes = Vec::new();
-    if let Ok(host) = &r.numbers.host {
+    let limit_reported = r.causes.iter().any(|f| f.what == Cause::OwnCpuLimit)
+        || r.unclear.iter().any(|f| f.what == Unclear::LimitNotSized);
+    if let Some(t) = n.throttle.as_ref().ok().filter(|t| t.throttled_periods > 0) {
+        if !limit_reported {
+            notes.push(format!(
+                "The CPU limit paused this container in {} of {} periods, but too briefly to \
+                 matter in this window.",
+                t.throttled_periods, t.periods
+            ));
+        }
+    }
+    if let Ok(host) = &n.host {
         if !host.steal_ever_reported {
             notes.push(
                 "Steal is 0 and has been 0 since the machine started. That can mean there was \
                  none, or that this machine does not report it. It is not proof that nobody else \
-                 used the physical CPU.",
+                 used the physical CPU."
+                    .into(),
+            );
+        } else if !host.steal.is_zero()
+            && !r.causes.iter().any(|f| f.what == Cause::HypervisorSteal)
+        {
+            notes.push(
+                "Steal was reported for this machine, but this container's part of it is too \
+                 small to matter."
+                    .into(),
             );
         }
     }
-    if r.numbers.throttled_above.is_err() {
-        notes.push("A CPU limit set above this container would not be visible here.");
+    if n.throttled_above.is_err() {
+        notes.push("A CPU limit set above this container would not be visible here.".into());
     }
-    if r.verdict == Verdict::NoSlowdownSeen {
+    if n.only_the_probe_ran() {
         notes.push(
-            "This covers CPU and disk only. Network, databases, locks and slow code are not \
-             measured.",
+            "Almost only this probe ran in the window, so there was little work that could have \
+             been slowed."
+                .into(),
+        );
+    }
+    if let Some(unit) = n.probe_loop.as_ref().ok().and_then(|l| l.unit) {
+        if unit.count < UNITS_NEEDED {
+            notes.push(format!(
+                "Only {} units of the probe's loop could be timed, too few to compare its speed.",
+                unit.count
+            ));
+        }
+    }
+    let rate_reported =
+        r.unclear.iter().any(|f| matches!(f.what, Unclear::WorkRateVaried | Unclear::WorkRateLow));
+    if !rate_reported && (n.work_rate_varied() || n.work_rate_low()) {
+        notes.push("The probe's own work also ran more slowly at times.".into());
+    }
+    if matches!(r.verdict, Verdict::NoSlowdownSeen | Verdict::CannotTell) {
+        notes.push(
+            "Network, databases, locks and slow code are not measured. Any of them can make an \
+             application slow without a trace here."
+                .into(),
         );
     }
     notes
 }
 
+type Row = (&'static str, &'static str, Reading<Value>);
+
 /// Every value as (JSON name, label, reading in its own unit).
-fn rows(n: &Numbers) -> Vec<(&'static str, &'static str, Reading<Value>)> {
-    let seconds = |r: &Reading<Duration>| r.clone().map(Value::Seconds);
-    let throttle = n.throttle.as_ref().map_err(Clone::clone);
-    let host = n.host.as_ref().map_err(Clone::clone);
-    let work = n.probe_loop.as_ref().map_err(Clone::clone);
-    let unit = n.probe_loop.as_ref().map_err(Clone::clone).and_then(|l| {
-        l.unit.ok_or(Missing::Implausible("no unit of work could be timed without an interruption"))
-    });
-    let cpu = n.cpu_pressure.as_ref().map_err(Clone::clone);
-    let full = cpu.clone().and_then(|p| p.full.map(Value::Seconds).ok_or_else(no_full_line));
+fn rows(n: &Numbers) -> Vec<Row> {
+    let mut rows = own_rows(n);
+    rows.extend(host_rows(n));
+    rows.extend(loop_rows(n));
+    rows
+}
+
+/// One field of a reading as a value.
+fn field<T>(r: &Reading<T>, value: impl Fn(&T) -> Value) -> Reading<Value> {
+    r.as_ref().map(value).map_err(Clone::clone)
+}
+
+fn own_rows(n: &Numbers) -> Vec<Row> {
+    let time = |r: &Reading<Duration>| field(r, |d| Value::Seconds(*d));
+    let full =
+        n.cpu_pressure.clone().and_then(|p| p.full.map(Value::Seconds).ok_or_else(no_full_line));
     vec![
-        ("cpu_used_seconds", "CPU time used by this container", seconds(&n.used)),
-        ("cpu_limit_cores", "CPU limit on this container", n.limit.clone().map(Value::Limit)),
+        ("cpu_used_seconds", "CPU time used by this container", time(&n.used)),
+        ("cpu_limit_cores", "CPU limit on this container", field(&n.limit, |l| Value::Limit(*l))),
+        (
+            "cpu_weight",
+            "CPU weight (its share of a full host)",
+            field(&n.weight, |w| Value::Weight(*w)),
+        ),
         (
             "own_limit_paused_seconds",
-            "Paused by its own limit, summed over CPUs",
-            throttle.clone().map(|t| Value::Seconds(t.time)),
+            "Paused by its own limit, sum over CPUs",
+            field(&n.throttle, |t| Value::Seconds(t.time)),
         ),
         (
             "own_limit_paused_periods",
             "Limit periods with a pause",
-            throttle.clone().map(|t| Value::Count(t.throttled_periods)),
+            field(&n.throttle, |t| Value::Count(t.throttled_periods)),
         ),
-        ("own_limit_periods", "Limit periods in total", throttle.map(|t| Value::Count(t.periods))),
+        (
+            "own_limit_periods",
+            "Limit periods in total",
+            field(&n.throttle, |t| Value::Count(t.periods)),
+        ),
+        (
+            "limit_inside_paused_seconds",
+            "Paused by limits inside, sum over CPUs",
+            field(&n.inside, |p| Value::Seconds(p.sum)),
+        ),
         (
             "limit_above_paused_seconds",
-            "Paused by a limit above, summed over CPUs",
-            seconds(&n.throttled_above),
+            "Paused by a limit above, sum over CPUs",
+            time(&n.throttled_above),
         ),
         (
             "cpu_wait_seconds",
-            "Some work waited for a CPU",
-            cpu.clone().map(|p| Value::Seconds(p.some)),
+            "Work waited for a CPU (average of CPUs)",
+            field(&n.cpu_pressure, |p| Value::Seconds(p.some)),
         ),
-        ("cpu_wait_not_running_seconds", "Work waited, none of it ran on that CPU", full),
-        ("cpu_wait_outside_seconds", "The same, less all limit pauses", seconds(&n.outside_wait)),
+        ("cpu_wait_not_running_seconds", "Same, and none of it ran on that CPU", full),
         (
-            "disk_wait_seconds",
-            "Some work waited for disk",
-            n.io_pressure.clone().map(|p| Value::Seconds(p.some)),
+            "cpu_wait_outside_seconds",
+            "At least this much not by a known limit",
+            field(&n.outside_wait, |w| Value::Seconds(w.at_least)),
         ),
         (
-            "host_cpus",
-            "Host CPUs this container may use",
-            host.clone().map(|h| Value::Count(h.cpus.into())),
+            "io_wait_seconds",
+            "Work waited for I/O (average of CPUs)",
+            field(&n.io_pressure, |p| Value::Seconds(p.some)),
         ),
-        ("host_others_used_seconds", "CPU time used by others on them", seconds(&n.others)),
-        ("host_idle_seconds", "Idle time on them", host.clone().map(|h| Value::Seconds(h.idle))),
-        ("host_steal_seconds", "Steal on them, as reported", host.map(|h| Value::Seconds(h.steal))),
-        ("loop_on_cpu_seconds", "Probe loop: ran", work.clone().map(|l| Value::Seconds(l.on_cpu))),
+        ("disk_operations", "Disk operations", field(&n.disk_operations, |o| Value::Count(*o))),
+        (
+            "memory_wait_seconds",
+            "Work waited for memory (average of CPUs)",
+            field(&n.memory_pressure, |p| Value::Seconds(p.some)),
+        ),
+    ]
+}
+
+fn host_rows(n: &Numbers) -> Vec<Row> {
+    let host = |value: fn(&HostDelta) -> Value| field(&n.host, value);
+    vec![
+        ("host_cpus", "Host CPUs this container may use", host(|h| Value::Count(h.cpus.into()))),
+        (
+            "host_others_used_seconds",
+            "CPU time on them outside this container",
+            field(&n.others, |d| Value::Seconds(*d)),
+        ),
+        ("host_irq_seconds", "Interrupt work on them", host(|h| Value::Seconds(h.irq))),
+        ("host_idle_seconds", "Idle time on them", host(|h| Value::Seconds(h.idle))),
+        ("host_steal_seconds", "Steal on them, as reported", host(|h| Value::Seconds(h.steal))),
+    ]
+}
+
+fn loop_rows(n: &Numbers) -> Vec<Row> {
+    let work = |value: fn(&Loop) -> Value| field(&n.probe_loop, value);
+    let unit = |value: fn(&UnitTime) -> Duration| {
+        n.probe_loop.clone().and_then(|l| {
+            let unit = l.unit.as_ref().map(value).map(Value::Short);
+            unit.ok_or(Missing::Skipped("no unit of work could be timed without an interruption"))
+        })
+    };
+    vec![
+        ("loop_on_cpu_seconds", "Probe loop: ran", work(|l| Value::Seconds(l.on_cpu))),
         (
             "loop_waited_seconds",
             "Probe loop: waited for a CPU",
-            work.map(|l| Value::Seconds(l.waiting)),
+            work(|l| Value::Seconds(l.waiting)),
         ),
         (
-            "loop_unit_best_seconds",
-            "Probe loop: best time for one unit",
-            unit.clone().map(|u| Value::Short(u.best)),
+            "loop_gap_seconds",
+            "Probe loop: not running for no known reason",
+            field(&n.probe_gap, |d| Value::Seconds(*d)),
         ),
-        ("loop_unit_p90_seconds", "Probe loop: 90th percentile", unit.map(|u| Value::Short(u.p90))),
+        ("loop_unit_best_seconds", "Probe loop: best time for one unit", unit(|u| u.best)),
+        ("loop_unit_p90_seconds", "Probe loop: 90th percentile", unit(|u| u.p90)),
     ]
 }
 
@@ -296,6 +440,7 @@ enum Value {
     Count(u64),
     /// `None` is "no limit".
     Limit(Option<Limit>),
+    Weight(Weight),
 }
 
 impl Value {
@@ -304,6 +449,7 @@ impl Value {
         match self {
             Self::Seconds(d) | Self::Short(d) => Some(format!("{:.6}", d.as_secs_f64())),
             Self::Count(n) => Some(n.to_string()),
+            Self::Weight(w) => Some(w.value.to_string()),
             Self::Limit(l) => l.map(|l| format!("{:.3}", share(l.quota, l.period))),
         }
     }
@@ -315,6 +461,7 @@ impl Value {
             }
             Self::Short(d) => format!("{:.2} ms", d.as_secs_f64() * 1_000.0),
             Self::Count(n) => n.to_string(),
+            Self::Weight(w) => format!("{} (default {})", w.value, w.default),
             Self::Limit(None) => "none".into(),
             Self::Limit(Some(l)) => format!("{:.3} cores", share(l.quota, l.period)),
         }
@@ -324,41 +471,31 @@ impl Value {
 /// Plain-language report.
 #[must_use]
 pub fn text(r: &Report) -> String {
-    let mut headline = match r.verdict {
-        Verdict::CauseFound | Verdict::PartlyExplained => {
-            r.causes.iter().map(|c| c.what.title()).collect::<Vec<_>>().join("; and ")
-        }
-        Verdict::NoSlowdownSeen => "no slowdown seen in the signals this container can read".into(),
-        Verdict::CannotTell => "cannot tell".into(),
+    let window = seconds(r.numbers.window);
+    let sized = |title: &str, range| {
+        size(range).map_or_else(|| title.to_owned(), |s| format!("{title} ({s} of {window} s)"))
     };
-    if r.verdict == Verdict::CauseFound {
-        for u in &r.unclear {
-            headline.push_str(match u.what {
-                Unclear::OwnThreadsCompeting => "; its own threads also waited for each other",
-                Unclear::MixedWithLimit => "; others on the host may have added to it",
-                _ => "",
-            });
+    let all: Vec<_> = findings(r).iter().map(|(title, range)| sized(title, *range)).collect();
+    let headline = match r.verdict {
+        Verdict::CauseFound => all.join("; and "),
+        Verdict::PartlyExplained => format!("only partly explained. {}", all.join("; and ")),
+        Verdict::NoSlowdownSeen => "no slowdown seen in the signals this container can read".into(),
+        Verdict::CannotTell => {
+            let why: Vec<_> = r.unclear.iter().map(|f| sized(f.what.title(), f.size)).collect();
+            format!("cannot tell. {}", why.join("; and "))
         }
-    }
+    };
     let mut lines = vec![format!("VERDICT: {headline}"), String::new()];
-    for c in r.causes.iter().map(|c| c.what) {
-        let size = size(c, &r.numbers).map_or_default(|s| format!(" {s}"));
-        lines.push(format!("- {}{size}", c.meaning()));
+    let detail = |range| size(range).map_or_default(|s| format!(" Size: {s} of {window} s."));
+    for f in &r.causes {
+        lines.push(format!("- {}{}", f.what.meaning(), detail(f.size)));
     }
-    for u in r.unclear.iter().map(|u| u.what) {
-        let size = own_queue(&r.numbers)
-            .filter(|_| u == Unclear::OwnThreadsCompeting)
-            .map_or_default(|d| {
-                format!(
-                    " About {:.2} s of the {:.1} s.",
-                    d.as_secs_f64(),
-                    r.numbers.window.as_secs_f64()
-                )
-            });
-        lines.push(format!("- Not clear: {}{size}", u.meaning()));
+    for f in &r.unclear {
+        lines.push(format!("- Not clear: {}{}", f.what.meaning(), detail(f.size)));
     }
     lines.extend(notes(r).iter().map(|n| format!("- Note: {n}")));
     lines.push(String::new());
+    lines.push(format!("Measured: {}", measured(&r.numbers.scope)));
     lines.push(format!("Numbers for a window of {:.1} s:", r.numbers.window.as_secs_f64()));
     for (_, label, value) in rows(&r.numbers) {
         let value = match value {
@@ -371,12 +508,27 @@ pub fn text(r: &Report) -> String {
     lines.join("\n")
 }
 
+fn measured(scope: &Scope) -> String {
+    match scope {
+        Scope::Container => "the whole container".into(),
+        Scope::Part(path) => format!("only the cgroup {path}"),
+    }
+}
+
 /// One JSON object. Missing numbers are `null`, with the reason under `missing`.
 #[must_use]
 pub fn json(r: &Report) -> String {
-    let list = |items: Vec<&str>| {
-        format!("[{}]", items.into_iter().map(quote).collect::<Vec<_>>().join(","))
+    let list = |items: Vec<String>| {
+        format!("[{}]", items.iter().map(|i| quote(i)).collect::<Vec<_>>().join(","))
     };
+    let sizes = r.causes.iter().map(|f| (f.what.id(), f.size));
+    let sizes = sizes.chain(r.unclear.iter().map(|f| (f.what.id(), f.size)));
+    let sizes: Vec<_> = sizes
+        .map(|(id, s)| {
+            let (low, high) = (s.at_least.as_secs_f64(), s.at_most.as_secs_f64());
+            format!("{}:[{low:.3},{high:.3}]", quote(id))
+        })
+        .collect();
     let mut numbers = Vec::new();
     let mut missing = Vec::new();
     for (name, _, value) in rows(&r.numbers) {
@@ -390,11 +542,14 @@ pub fn json(r: &Report) -> String {
         numbers.push(format!("{}:{}", quote(name), number.as_deref().unwrap_or("null")));
     }
     format!(
-        "{{\"verdict\":{},\"causes\":{},\"unclear\":{},\"window_seconds\":{:.3},\
+        "{{\"verdict\":{},\"causes\":{},\"unclear\":{},\"sizes_seconds\":{{{}}},\
+         \"measured\":{},\"window_seconds\":{:.3},\
          \"numbers\":{{{}}},\"missing\":{{{}}},\"notes\":{}}}\n",
         quote(r.verdict.id()),
-        list(r.causes.iter().map(|c| c.what.id()).collect()),
-        list(r.unclear.iter().map(|u| u.what.id()).collect()),
+        list(r.causes.iter().map(|c| c.what.id().into()).collect()),
+        list(r.unclear.iter().map(|u| u.what.id().into()).collect()),
+        sizes.join(","),
+        quote(&measured(&r.numbers.scope)),
         r.numbers.window.as_secs_f64(),
         numbers.join(","),
         missing.join(","),
@@ -409,7 +564,7 @@ pub fn metrics(r: &Report) -> String {
         "# HELP slowdown_probe_verdict The verdict for the last window.\n\
          # TYPE slowdown_probe_verdict gauge\n",
     );
-    for v in [Verdict::CauseFound, Verdict::NoSlowdownSeen, Verdict::CannotTell] {
+    for v in Verdict::ALL {
         let on = u8::from(v == r.verdict);
         push(&mut out, format_args!("slowdown_probe_verdict{{verdict=\"{}\"}} {on}\n", v.id()));
     }

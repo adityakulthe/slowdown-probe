@@ -449,7 +449,7 @@ fn short_pauses_on_many_cpus_are_not_a_long_pause() {
     };
     let r = burst.report();
     assert_eq!(r.verdict, Verdict::NoSlowdownSeen, "{r:?}");
-    assert!(text(&r).contains("paused in 100 of 100"), "{}", text(&r));
+    assert!(text(&r).contains("in 100 of 100 periods, but too briefly"), "{}", text(&r));
 
     // With a longer wait and busy neighbours, nobody can say how much of it the limit caused.
     let r = Window { others: 60_000, cpu_some: 600, cpu_full: Some(600), ..burst }.report();
@@ -589,7 +589,7 @@ fn steal_on_a_large_machine_is_not_all_ours() {
     // 0.6 s of steal on 64 CPUs, of which this container used one eighth of the busy time.
     let r = Window { cpus: 64, used: 1_000, others: 5_000, steal: 600, ..QUIET }.report();
     assert_eq!(causes(&r), [], "{r:?}");
-    assert!(text(&r).contains("steal"), "{}", text(&r));
+    assert!(text(&r).contains("Steal was reported"), "{}", text(&r));
 }
 
 #[test]
