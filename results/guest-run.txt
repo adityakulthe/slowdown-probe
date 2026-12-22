@@ -1,0 +1,443 @@
+
+=== CASE idle: no other load | round 1
+VERDICT: no slowdown seen in the signals this container can read
+
+- Note: Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU.
+- Note: This covers CPU and disk only. Network, databases, locks and slow code are not measured.
+
+Numbers for a window of 10.0 s:
+  CPU time used by this container            0.20 s (2.0% of the window)
+  CPU limit on this container                none
+  Paused by its own limit, summed over CPUs  0.00 s (0.0% of the window)
+  Limit periods with a pause                 0
+  Limit periods in total                     0
+  Paused by a limit above, summed over CPUs  0.00 s (0.0% of the window)
+  Some work waited for a CPU                 0.00 s (0.0% of the window)
+  Work waited, none of it ran on that CPU    0.00 s (0.0% of the window)
+  The same, less all limit pauses            0.00 s (0.0% of the window)
+  Some work waited for disk                  0.00 s (0.0% of the window)
+  Host CPUs this container may use           2
+  CPU time used by others on them            0.00 s (0.0% of the window)
+  Idle time on them                          19.81 s (197.9% of the window)
+  Steal on them, as reported                 0.00 s (0.0% of the window)
+  Probe loop: ran                            0.20 s (2.0% of the window)
+  Probe loop: waited for a CPU               0.00 s (0.0% of the window)
+  Probe loop: best time for one unit         4.93 ms
+  Probe loop: 90th percentile                4.98 ms
+
+=== CASE neighbour: box runs 2 busy loops, neighbour runs 4 on the same 2 CPUs | round 1
+VERDICT: waiting for CPU because of others on the host; its own threads also waited for each other
+
+- Work in this container was ready to run, but a CPU was busy with something outside it. That can be another container or the host's own work; this tool cannot say which. At least 3.35 s of the 10.0 s.
+- Not clear: Some of the CPU wait happened while this container was itself running on the same CPU, so its own threads waited for each other. Either it has more busy threads than CPUs, or others left it too few CPUs. About 6.65 s of the 10.0 s.
+- Note: Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU.
+
+Numbers for a window of 10.0 s:
+  CPU time used by this container            6.65 s (66.5% of the window)
+  CPU limit on this container                none
+  Paused by its own limit, summed over CPUs  0.00 s (0.0% of the window)
+  Limit periods with a pause                 0
+  Limit periods in total                     0
+  Paused by a limit above, summed over CPUs  0.00 s (0.0% of the window)
+  Some work waited for a CPU                 10.00 s (100.0% of the window)
+  Work waited, none of it ran on that CPU    3.35 s (33.5% of the window)
+  The same, less all limit pauses            3.35 s (33.5% of the window)
+  Some work waited for disk                  0.00 s (0.0% of the window)
+  Host CPUs this container may use           2
+  CPU time used by others on them            13.35 s (133.5% of the window)
+  Idle time on them                          0.00 s (0.0% of the window)
+  Steal on them, as reported                 0.00 s (0.0% of the window)
+  Probe loop: ran                            0.22 s (2.2% of the window)
+  Probe loop: waited for a CPU               0.69 s (6.9% of the window)
+  Probe loop: best time for one unit         4.94 ms
+  Probe loop: 90th percentile                6.01 ms
+Killed
+
+=== CASE neighbour, quiet box: box runs only the probe, neighbour runs 4 loops on the same 2 CPUs | round 1
+VERDICT: waiting for CPU because of others on the host
+
+- Work in this container was ready to run, but a CPU was busy with something outside it. That can be another container or the host's own work; this tool cannot say which. At least 0.20 s of the 10.0 s.
+- Note: Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU.
+
+Numbers for a window of 10.0 s:
+  CPU time used by this container            0.23 s (2.3% of the window)
+  CPU limit on this container                none
+  Paused by its own limit, summed over CPUs  0.00 s (0.0% of the window)
+  Limit periods with a pause                 0
+  Limit periods in total                     0
+  Paused by a limit above, summed over CPUs  0.00 s (0.0% of the window)
+  Some work waited for a CPU                 0.20 s (2.0% of the window)
+  Work waited, none of it ran on that CPU    0.20 s (2.0% of the window)
+  The same, less all limit pauses            0.20 s (2.0% of the window)
+  Some work waited for disk                  0.00 s (0.0% of the window)
+  Host CPUs this container may use           2
+  CPU time used by others on them            19.78 s (197.7% of the window)
+  Idle time on them                          0.00 s (0.0% of the window)
+  Steal on them, as reported                 0.00 s (0.0% of the window)
+  Probe loop: ran                            0.23 s (2.3% of the window)
+  Probe loop: waited for a CPU               0.20 s (2.0% of the window)
+  Probe loop: best time for one unit         5.00 ms
+  Probe loop: 90th percentile                6.29 ms
+Killed
+
+=== CASE neighbour on other CPUs: box runs 1 loop on CPUs 0-1, neighbour 2 loops on CPUs 2-3 | round 1
+VERDICT: cannot tell
+
+- Not clear: The same small piece of work took much longer at some moments, with no recorded wait. Unreported steal, a shared CPU core or a changing clock speed can all do this, and they look the same from here.
+- Note: Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU.
+
+Numbers for a window of 10.0 s:
+  CPU time used by this container            10.29 s (102.9% of the window)
+  CPU limit on this container                none
+  Paused by its own limit, summed over CPUs  0.00 s (0.0% of the window)
+  Limit periods with a pause                 0
+  Limit periods in total                     0
+  Paused by a limit above, summed over CPUs  0.00 s (0.0% of the window)
+  Some work waited for a CPU                 0.00 s (0.0% of the window)
+  Work waited, none of it ran on that CPU    0.00 s (0.0% of the window)
+  The same, less all limit pauses            0.00 s (0.0% of the window)
+  Some work waited for disk                  0.00 s (0.0% of the window)
+  Host CPUs this container may use           2
+  CPU time used by others on them            0.00 s (0.0% of the window)
+  Idle time on them                          9.72 s (97.2% of the window)
+  Steal on them, as reported                 0.00 s (0.0% of the window)
+  Probe loop: ran                            0.29 s (2.9% of the window)
+  Probe loop: waited for a CPU               0.00 s (0.0% of the window)
+  Probe loop: best time for one unit         4.96 ms
+  Probe loop: 90th percentile                7.44 ms
+Killed
+
+=== CASE own limit 0.5 cores: box runs 1 loop, no neighbour | round 1
+VERDICT: this container's own CPU limit
+
+- The kernel paused this container because it used up its CPU limit. A neighbour does not cause this. It was paused in 100 of 100 limit periods.
+- Note: Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU.
+
+Numbers for a window of 10.0 s:
+  CPU time used by this container            5.01 s (50.1% of the window)
+  CPU limit on this container                0.500 cores
+  Paused by its own limit, summed over CPUs  5.58 s (55.8% of the window)
+  Limit periods with a pause                 100
+  Limit periods in total                     100
+  Paused by a limit above, summed over CPUs  0.00 s (0.0% of the window)
+  Some work waited for a CPU                 4.90 s (49.0% of the window)
+  Work waited, none of it ran on that CPU    4.90 s (49.0% of the window)
+  The same, less all limit pauses            0.00 s (0.0% of the window)
+  Some work waited for disk                  0.00 s (0.0% of the window)
+  Host CPUs this container may use           2
+  CPU time used by others on them            0.00 s (0.0% of the window)
+  Idle time on them                          14.94 s (149.4% of the window)
+  Steal on them, as reported                 0.00 s (0.0% of the window)
+  Probe loop: ran                            0.17 s (1.7% of the window)
+  Probe loop: waited for a CPU               0.42 s (4.2% of the window)
+  Probe loop: best time for one unit         3.90 ms
+  Probe loop: 90th percentile                4.38 ms
+
+=== CASE both: own limit 0.5 cores, box runs 2 loops, neighbour 4 on the same 2 CPUs | round 1
+VERDICT: this container's own CPU limit; others on the host may have added to it
+
+- The kernel paused this container because it used up its CPU limit. A neighbour does not cause this. It was paused in 100 of 100 limit periods.
+- Not clear: The host's CPUs were also busy with other work. Waits because of that overlap with the limit's pauses, so this tool cannot say if others slowed the container as well.
+- Note: Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU.
+
+Numbers for a window of 10.0 s:
+  CPU time used by this container            5.01 s (50.1% of the window)
+  CPU limit on this container                0.500 cores
+  Paused by its own limit, summed over CPUs  10.01 s (100.1% of the window)
+  Limit periods with a pause                 100
+  Limit periods in total                     100
+  Paused by a limit above, summed over CPUs  0.00 s (0.0% of the window)
+  Some work waited for a CPU                 7.72 s (77.2% of the window)
+  Work waited, none of it ran on that CPU    7.50 s (75.0% of the window)
+  The same, less all limit pauses            0.00 s (0.0% of the window)
+  Some work waited for disk                  0.00 s (0.0% of the window)
+  Host CPUs this container may use           2
+  CPU time used by others on them            14.99 s (149.9% of the window)
+  Idle time on them                          0.00 s (0.0% of the window)
+  Steal on them, as reported                 0.00 s (0.0% of the window)
+  Probe loop: ran                            0.23 s (2.3% of the window)
+  Probe loop: waited for a CPU               1.16 s (11.6% of the window)
+  Probe loop: best time for one unit         4.95 ms
+  Probe loop: 90th percentile                6.25 ms
+Killed
+
+=== CASE limit 0.5 cores on the parent group only: box runs 1 loop, no neighbour | round 1
+VERDICT: a CPU limit set above this container
+
+- The kernel paused this container because of a CPU limit on a group that contains it. That group may hold only this container or others too. Paused for 5.33 s, added up over all CPUs.
+- Note: Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU.
+
+Numbers for a window of 10.0 s:
+  CPU time used by this container            5.02 s (50.2% of the window)
+  CPU limit on this container                none
+  Paused by its own limit, summed over CPUs  0.00 s (0.0% of the window)
+  Limit periods with a pause                 0
+  Limit periods in total                     0
+  Paused by a limit above, summed over CPUs  5.33 s (53.2% of the window)
+  Some work waited for a CPU                 5.02 s (50.2% of the window)
+  Work waited, none of it ran on that CPU    5.02 s (50.2% of the window)
+  The same, less all limit pauses            0.00 s (0.0% of the window)
+  Some work waited for disk                  0.00 s (0.0% of the window)
+  Host CPUs this container may use           2
+  CPU time used by others on them            0.00 s (0.0% of the window)
+  Idle time on them                          14.93 s (149.2% of the window)
+  Steal on them, as reported                 0.00 s (0.0% of the window)
+  Probe loop: ran                            0.21 s (2.1% of the window)
+  Probe loop: waited for a CPU               0.16 s (1.6% of the window)
+  Probe loop: best time for one unit         4.94 ms
+  Probe loop: 90th percentile                5.49 ms
+
+=== CASE own threads: box runs 4 loops on 2 CPUs, no limit, no neighbour | round 1
+VERDICT: cannot tell
+
+- Not clear: Some of the CPU wait happened while this container was itself running on the same CPU, so its own threads waited for each other. Either it has more busy threads than CPUs, or others left it too few CPUs. About 5.18 s of the 10.0 s.
+- Note: Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU.
+
+Numbers for a window of 10.0 s:
+  CPU time used by this container            20.00 s (200.0% of the window)
+  CPU limit on this container                none
+  Paused by its own limit, summed over CPUs  0.00 s (0.0% of the window)
+  Limit periods with a pause                 0
+  Limit periods in total                     0
+  Paused by a limit above, summed over CPUs  0.00 s (0.0% of the window)
+  Some work waited for a CPU                 5.18 s (51.8% of the window)
+  Work waited, none of it ran on that CPU    0.00 s (0.0% of the window)
+  The same, less all limit pauses            0.00 s (0.0% of the window)
+  Some work waited for disk                  0.00 s (0.0% of the window)
+  Host CPUs this container may use           2
+  CPU time used by others on them            0.00 s (0.0% of the window)
+  Idle time on them                          0.00 s (0.0% of the window)
+  Steal on them, as reported                 0.00 s (0.0% of the window)
+  Probe loop: ran                            0.22 s (2.2% of the window)
+  Probe loop: waited for a CPU               0.15 s (1.5% of the window)
+  Probe loop: best time for one unit         4.89 ms
+  Probe loop: 90th percentile                5.55 ms
+
+=== CASE disk: box reads /dev/vda with direct I/O in a loop | round 1
+VERDICT: waiting for disk
+
+- Work in this container was waiting for disk. This does not say why the disk was slow. A low memory limit can cause it too, by making the kernel read files again. About 6.91 s of the 10.0 s.
+- Note: Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU.
+
+Numbers for a window of 10.0 s:
+  CPU time used by this container            1.43 s (14.3% of the window)
+  CPU limit on this container                none
+  Paused by its own limit, summed over CPUs  0.00 s (0.0% of the window)
+  Limit periods with a pause                 0
+  Limit periods in total                     0
+  Paused by a limit above, summed over CPUs  0.00 s (0.0% of the window)
+  Some work waited for a CPU                 0.20 s (2.0% of the window)
+  Work waited, none of it ran on that CPU    0.20 s (2.0% of the window)
+  The same, less all limit pauses            0.20 s (2.0% of the window)
+  Some work waited for disk                  6.91 s (69.1% of the window)
+  Host CPUs this container may use           2
+  CPU time used by others on them            5.50 s (55.0% of the window)
+  Idle time on them                          12.92 s (129.2% of the window)
+  Steal on them, as reported                 0.00 s (0.0% of the window)
+  Probe loop: ran                            0.12 s (1.2% of the window)
+  Probe loop: waited for a CPU               0.00 s (0.0% of the window)
+  Probe loop: best time for one unit         2.40 ms
+  Probe loop: 90th percentile                3.53 ms
+
+=== CASE own threads, small neighbour: box runs 4 loops, neighbour 1 loop capped at 0.2 cores, same 2 CPUs | round 1
+VERDICT: waiting for CPU because of others on the host; its own threads also waited for each other
+
+- Work in this container was ready to run, but a CPU was busy with something outside it. That can be another container or the host's own work; this tool cannot say which. At least 1.00 s of the 10.0 s.
+- Not clear: Some of the CPU wait happened while this container was itself running on the same CPU, so its own threads waited for each other. Either it has more busy threads than CPUs, or others left it too few CPUs. About 5.00 s of the 10.0 s.
+- Note: Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU.
+
+Numbers for a window of 10.0 s:
+  CPU time used by this container            18.01 s (180.0% of the window)
+  CPU limit on this container                none
+  Paused by its own limit, summed over CPUs  0.00 s (0.0% of the window)
+  Limit periods with a pause                 0
+  Limit periods in total                     0
+  Paused by a limit above, summed over CPUs  0.00 s (0.0% of the window)
+  Some work waited for a CPU                 6.00 s (60.0% of the window)
+  Work waited, none of it ran on that CPU    1.00 s (10.0% of the window)
+  The same, less all limit pauses            1.00 s (10.0% of the window)
+  Some work waited for disk                  0.00 s (0.0% of the window)
+  Host CPUs this container may use           2
+  CPU time used by others on them            2.01 s (20.1% of the window)
+  Idle time on them                          0.00 s (0.0% of the window)
+  Steal on them, as reported                 0.00 s (0.0% of the window)
+  Probe loop: ran                            0.24 s (2.4% of the window)
+  Probe loop: waited for a CPU               0.68 s (6.8% of the window)
+  Probe loop: best time for one unit         4.97 ms
+  Probe loop: 90th percentile                6.62 ms
+Killed
+
+=== CASE neighbour, bursty box: box does short jobs with sleeps, neighbour 4 loops on the same 2 CPUs | round 1
+VERDICT: waiting for CPU because of others on the host
+
+- Work in this container was ready to run, but a CPU was busy with something outside it. That can be another container or the host's own work; this tool cannot say which. At least 1.36 s of the 10.0 s.
+- Note: Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU.
+
+Numbers for a window of 10.0 s:
+  CPU time used by this container            2.63 s (26.2% of the window)
+  CPU limit on this container                none
+  Paused by its own limit, summed over CPUs  0.00 s (0.0% of the window)
+  Limit periods with a pause                 0
+  Limit periods in total                     0
+  Paused by a limit above, summed over CPUs  0.00 s (0.0% of the window)
+  Some work waited for a CPU                 1.72 s (17.2% of the window)
+  Work waited, none of it ran on that CPU    1.36 s (13.6% of the window)
+  The same, less all limit pauses            1.36 s (13.6% of the window)
+  Some work waited for disk                  0.00 s (0.0% of the window)
+  Host CPUs this container may use           2
+  CPU time used by others on them            17.37 s (173.7% of the window)
+  Idle time on them                          0.00 s (0.0% of the window)
+  Steal on them, as reported                 0.00 s (0.0% of the window)
+  Probe loop: ran                            0.24 s (2.4% of the window)
+  Probe loop: waited for a CPU               0.36 s (3.6% of the window)
+  Probe loop: best time for one unit         4.96 ms
+  Probe loop: 90th percentile                6.38 ms
+Killed
+
+=== CASE limit not reached: own limit 1.5 cores, box runs 1 loop, neighbour 4 loops on the same 2 CPUs | round 1
+VERDICT: waiting for CPU because of others on the host
+
+- Work in this container was ready to run, but a CPU was busy with something outside it. That can be another container or the host's own work; this tool cannot say which. At least 5.09 s of the 10.0 s.
+- Note: Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU.
+
+Numbers for a window of 10.0 s:
+  CPU time used by this container            4.83 s (48.3% of the window)
+  CPU limit on this container                1.500 cores
+  Paused by its own limit, summed over CPUs  0.00 s (0.0% of the window)
+  Limit periods with a pause                 0
+  Limit periods in total                     100
+  Paused by a limit above, summed over CPUs  0.00 s (0.0% of the window)
+  Some work waited for a CPU                 5.09 s (50.9% of the window)
+  Work waited, none of it ran on that CPU    5.09 s (50.9% of the window)
+  The same, less all limit pauses            5.09 s (50.9% of the window)
+  Some work waited for disk                  0.00 s (0.0% of the window)
+  Host CPUs this container may use           2
+  CPU time used by others on them            15.17 s (151.7% of the window)
+  Idle time on them                          0.00 s (0.0% of the window)
+  Steal on them, as reported                 0.00 s (0.0% of the window)
+  Probe loop: ran                            0.25 s (2.5% of the window)
+  Probe loop: waited for a CPU               0.45 s (4.5% of the window)
+  Probe loop: best time for one unit         5.00 ms
+  Probe loop: 90th percentile                6.69 ms
+Killed
+
+=== CASE limit 0.5 cores on the parent group and a neighbour: box runs 1 loop, neighbour 4 on the same 2 CPUs | round 1
+VERDICT: waiting for CPU because of others on the host
+
+- Work in this container was ready to run, but a CPU was busy with something outside it. That can be another container or the host's own work; this tool cannot say which. At least 5.04 s of the 10.0 s.
+- Note: Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU.
+
+Numbers for a window of 10.0 s:
+  CPU time used by this container            4.93 s (49.3% of the window)
+  CPU limit on this container                none
+  Paused by its own limit, summed over CPUs  0.00 s (0.0% of the window)
+  Limit periods with a pause                 0
+  Limit periods in total                     0
+  Paused by a limit above, summed over CPUs  0.03 s (0.3% of the window)
+  Some work waited for a CPU                 5.54 s (55.4% of the window)
+  Work waited, none of it ran on that CPU    5.07 s (50.7% of the window)
+  The same, less all limit pauses            5.04 s (50.4% of the window)
+  Some work waited for disk                  0.00 s (0.0% of the window)
+  Host CPUs this container may use           2
+  CPU time used by others on them            14.87 s (148.6% of the window)
+  Idle time on them                          0.00 s (0.0% of the window)
+  Steal on them, as reported                 0.00 s (0.0% of the window)
+  Probe loop: ran                            0.25 s (2.5% of the window)
+  Probe loop: waited for a CPU               0.72 s (7.2% of the window)
+  Probe loop: best time for one unit         5.17 ms
+  Probe loop: 90th percentile                6.90 ms
+Killed
+
+=== CASE idle: no other load | round 2
+{"verdict":"no_slowdown_seen","causes":[],"unclear":[],"window_seconds":10.001,"numbers":{"cpu_used_seconds":0.207720,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":0.000277,"cpu_wait_not_running_seconds":0.000277,"cpu_wait_outside_seconds":0.000277,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":0.000000,"host_idle_seconds":19.790000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.207719,"loop_waited_seconds":0.000018,"loop_unit_best_seconds":0.004952,"loop_unit_p90_seconds":0.005250},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU.","This covers CPU and disk only. Network, databases, locks and slow code are not measured."]}
+
+=== CASE neighbour: box runs 2 busy loops, neighbour runs 4 on the same 2 CPUs | round 2
+{"verdict":"cause_found","causes":["others_on_host"],"unclear":[],"window_seconds":10.005,"numbers":{"cpu_used_seconds":10.460950,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":5.010173,"cpu_wait_not_running_seconds":4.774284,"cpu_wait_outside_seconds":4.774284,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":9.559050,"host_idle_seconds":0.000000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.233637,"loop_waited_seconds":0.383578,"loop_unit_best_seconds":0.004935,"loop_unit_p90_seconds":0.006330},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+Killed
+
+=== CASE neighbour, quiet box: box runs only the probe, neighbour runs 4 loops on the same 2 CPUs | round 2
+{"verdict":"cause_found","causes":["others_on_host"],"unclear":[],"window_seconds":10.000,"numbers":{"cpu_used_seconds":0.188398,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":0.088583,"cpu_wait_not_running_seconds":0.088583,"cpu_wait_outside_seconds":0.088583,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":19.801602,"host_idle_seconds":0.000000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.187397,"loop_waited_seconds":0.088646,"loop_unit_best_seconds":0.003909,"loop_unit_p90_seconds":0.004869},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+Killed
+
+=== CASE neighbour on other CPUs: box runs 1 loop on CPUs 0-1, neighbour 2 loops on CPUs 2-3 | round 2
+{"verdict":"no_slowdown_seen","causes":[],"unclear":[],"window_seconds":10.001,"numbers":{"cpu_used_seconds":10.276311,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":0.000062,"cpu_wait_not_running_seconds":0.000062,"cpu_wait_outside_seconds":0.000062,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":0.000000,"host_idle_seconds":9.670000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.275368,"loop_waited_seconds":0.000044,"loop_unit_best_seconds":0.004948,"loop_unit_p90_seconds":0.007357},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU.","This covers CPU and disk only. Network, databases, locks and slow code are not measured."]}
+Killed
+
+=== CASE own limit 0.5 cores: box runs 1 loop, no neighbour | round 2
+{"verdict":"cause_found","causes":["own_cpu_limit"],"unclear":[],"window_seconds":10.004,"numbers":{"cpu_used_seconds":4.995783,"cpu_limit_cores":0.500,"own_limit_paused_seconds":5.886043,"own_limit_paused_periods":100,"own_limit_periods":100,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":4.771642,"cpu_wait_not_running_seconds":4.771642,"cpu_wait_outside_seconds":0.000000,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":0.000000,"host_idle_seconds":14.950000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.114651,"loop_waited_seconds":0.764405,"loop_unit_best_seconds":0.002634,"loop_unit_p90_seconds":0.002885},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+
+=== CASE both: own limit 0.5 cores, box runs 2 loops, neighbour 4 on the same 2 CPUs | round 2
+{"verdict":"cause_found","causes":["others_on_host","own_cpu_limit"],"unclear":["own_threads_competing"],"window_seconds":10.008,"numbers":{"cpu_used_seconds":5.002565,"cpu_limit_cores":0.500,"own_limit_paused_seconds":2.275707,"own_limit_paused_periods":100,"own_limit_periods":100,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":10.008017,"cpu_wait_not_running_seconds":5.005320,"cpu_wait_outside_seconds":2.729613,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":15.017435,"host_idle_seconds":0.000000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.234409,"loop_waited_seconds":0.990686,"loop_unit_best_seconds":0.004992,"loop_unit_p90_seconds":0.006364},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+Killed
+
+=== CASE limit 0.5 cores on the parent group only: box runs 1 loop, no neighbour | round 2
+{"verdict":"cause_found","causes":["cpu_limit_above_container"],"unclear":[],"window_seconds":10.002,"numbers":{"cpu_used_seconds":5.008940,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":5.688914,"cpu_wait_seconds":4.897009,"cpu_wait_not_running_seconds":4.897009,"cpu_wait_outside_seconds":0.000000,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":0.000000,"host_idle_seconds":14.930000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.210498,"loop_waited_seconds":0.486478,"loop_unit_best_seconds":0.004944,"loop_unit_p90_seconds":0.005463},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+
+=== CASE own threads: box runs 4 loops on 2 CPUs, no limit, no neighbour | round 2
+{"verdict":"cannot_tell","causes":[],"unclear":["own_threads_competing"],"window_seconds":10.005,"numbers":{"cpu_used_seconds":20.011805,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":10.005116,"cpu_wait_not_running_seconds":0.000111,"cpu_wait_outside_seconds":0.000111,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":0.000000,"host_idle_seconds":0.000000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.234386,"loop_waited_seconds":0.419054,"loop_unit_best_seconds":0.005050,"loop_unit_p90_seconds":0.006101},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+
+=== CASE disk: box reads /dev/vda with direct I/O in a loop | round 2
+{"verdict":"cause_found","causes":["disk_wait"],"unclear":[],"window_seconds":10.002,"numbers":{"cpu_used_seconds":1.482198,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":0.187259,"cpu_wait_not_running_seconds":0.187260,"cpu_wait_outside_seconds":0.187260,"disk_wait_seconds":7.146877,"host_cpus":2,"host_others_used_seconds":4.897802,"host_idle_seconds":13.580000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.233199,"loop_waited_seconds":0.000015,"loop_unit_best_seconds":0.004783,"loop_unit_p90_seconds":0.006698},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+
+=== CASE own threads, small neighbour: box runs 4 loops, neighbour 1 loop capped at 0.2 cores, same 2 CPUs | round 2
+{"verdict":"cause_found","causes":["others_on_host"],"unclear":["own_threads_competing"],"window_seconds":10.003,"numbers":{"cpu_used_seconds":18.002681,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":6.002649,"cpu_wait_not_running_seconds":1.001374,"cpu_wait_outside_seconds":1.001374,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":1.997319,"host_idle_seconds":0.000000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.259601,"loop_waited_seconds":0.789660,"loop_unit_best_seconds":0.005573,"loop_unit_p90_seconds":0.006987},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+Killed
+
+=== CASE neighbour, bursty box: box does short jobs with sleeps, neighbour 4 loops on the same 2 CPUs | round 2
+{"verdict":"cause_found","causes":["others_on_host"],"unclear":[],"window_seconds":10.000,"numbers":{"cpu_used_seconds":2.627417,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":1.669193,"cpu_wait_not_running_seconds":1.356060,"cpu_wait_outside_seconds":1.356060,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":17.372583,"host_idle_seconds":0.000000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.230919,"loop_waited_seconds":0.316897,"loop_unit_best_seconds":0.005077,"loop_unit_p90_seconds":0.006066},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+Killed
+
+=== CASE limit not reached: own limit 1.5 cores, box runs 1 loop, neighbour 4 loops on the same 2 CPUs | round 2
+{"verdict":"cause_found","causes":["others_on_host"],"unclear":["own_threads_competing"],"window_seconds":10.005,"numbers":{"cpu_used_seconds":4.920174,"cpu_limit_cores":1.500,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":100,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":5.656096,"cpu_wait_not_running_seconds":5.085950,"cpu_wait_outside_seconds":5.085950,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":15.079826,"host_idle_seconds":0.000000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.272388,"loop_waited_seconds":0.849930,"loop_unit_best_seconds":0.005320,"loop_unit_p90_seconds":0.007296},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+Killed
+
+=== CASE limit 0.5 cores on the parent group and a neighbour: box runs 1 loop, neighbour 4 on the same 2 CPUs | round 2
+{"verdict":"cause_found","causes":["others_on_host","cpu_limit_above_container"],"unclear":["own_threads_competing"],"window_seconds":10.005,"numbers":{"cpu_used_seconds":5.019276,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":2.478641,"cpu_wait_seconds":5.521522,"cpu_wait_not_running_seconds":4.985632,"cpu_wait_outside_seconds":2.506991,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":14.990724,"host_idle_seconds":0.000000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.253549,"loop_waited_seconds":0.982843,"loop_unit_best_seconds":0.004982,"loop_unit_p90_seconds":0.006784},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+Killed
+
+=== CASE idle: no other load | round 3
+{"verdict":"no_slowdown_seen","causes":[],"unclear":[],"window_seconds":10.001,"numbers":{"cpu_used_seconds":0.220845,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":0.000388,"cpu_wait_not_running_seconds":0.000388,"cpu_wait_outside_seconds":0.000388,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":0.000000,"host_idle_seconds":19.770000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.220845,"loop_waited_seconds":0.000176,"loop_unit_best_seconds":0.004954,"loop_unit_p90_seconds":0.005974},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU.","This covers CPU and disk only. Network, databases, locks and slow code are not measured."]}
+
+=== CASE neighbour: box runs 2 busy loops, neighbour runs 4 on the same 2 CPUs | round 3
+{"verdict":"cause_found","causes":["others_on_host"],"unclear":["own_threads_competing"],"window_seconds":10.000,"numbers":{"cpu_used_seconds":10.000415,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":10.000381,"cpu_wait_not_running_seconds":0.000144,"cpu_wait_outside_seconds":0.000144,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":9.999585,"host_idle_seconds":0.000000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.255750,"loop_waited_seconds":0.508762,"loop_unit_best_seconds":0.004942,"loop_unit_p90_seconds":0.007436},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+Killed
+
+=== CASE neighbour, quiet box: box runs only the probe, neighbour runs 4 loops on the same 2 CPUs | round 3
+{"verdict":"cause_found","causes":["others_on_host"],"unclear":[],"window_seconds":10.000,"numbers":{"cpu_used_seconds":0.237570,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":0.107709,"cpu_wait_not_running_seconds":0.107710,"cpu_wait_outside_seconds":0.107710,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":19.742430,"host_idle_seconds":0.000000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.237570,"loop_waited_seconds":0.107764,"loop_unit_best_seconds":0.005014,"loop_unit_p90_seconds":0.006474},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+Killed
+
+=== CASE neighbour on other CPUs: box runs 1 loop on CPUs 0-1, neighbour 2 loops on CPUs 2-3 | round 3
+{"verdict":"no_slowdown_seen","causes":[],"unclear":[],"window_seconds":10.000,"numbers":{"cpu_used_seconds":10.326593,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":0.000103,"cpu_wait_not_running_seconds":0.000103,"cpu_wait_outside_seconds":0.000103,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":0.000000,"host_idle_seconds":9.630000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.325681,"loop_waited_seconds":0.000066,"loop_unit_best_seconds":0.006862,"loop_unit_p90_seconds":0.008118},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU.","This covers CPU and disk only. Network, databases, locks and slow code are not measured."]}
+Killed
+
+=== CASE own limit 0.5 cores: box runs 1 loop, no neighbour | round 3
+{"verdict":"cause_found","causes":["own_cpu_limit"],"unclear":[],"window_seconds":10.008,"numbers":{"cpu_used_seconds":5.019745,"cpu_limit_cores":0.500,"own_limit_paused_seconds":5.742194,"own_limit_paused_periods":100,"own_limit_periods":100,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":4.879487,"cpu_wait_not_running_seconds":4.879487,"cpu_wait_outside_seconds":0.000000,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":0.000000,"host_idle_seconds":14.940000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.217850,"loop_waited_seconds":0.537683,"loop_unit_best_seconds":0.004944,"loop_unit_p90_seconds":0.006089},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+
+=== CASE both: own limit 0.5 cores, box runs 2 loops, neighbour 4 on the same 2 CPUs | round 3
+{"verdict":"cause_found","causes":["own_cpu_limit"],"unclear":["mixed_with_limit"],"window_seconds":10.039,"numbers":{"cpu_used_seconds":5.036723,"cpu_limit_cores":0.500,"own_limit_paused_seconds":9.920987,"own_limit_paused_periods":101,"own_limit_periods":101,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":7.842824,"cpu_wait_not_running_seconds":7.517320,"cpu_wait_outside_seconds":0.000000,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":15.003277,"host_idle_seconds":0.000000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.325271,"loop_waited_seconds":1.604460,"loop_unit_best_seconds":0.006306,"loop_unit_p90_seconds":0.008992},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+Killed
+
+=== CASE limit 0.5 cores on the parent group only: box runs 1 loop, no neighbour | round 3
+{"verdict":"cause_found","causes":["cpu_limit_above_container"],"unclear":[],"window_seconds":10.010,"numbers":{"cpu_used_seconds":5.037184,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":5.817484,"cpu_wait_seconds":4.817146,"cpu_wait_not_running_seconds":4.817146,"cpu_wait_outside_seconds":0.000000,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":0.000000,"host_idle_seconds":14.920000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.202939,"loop_waited_seconds":0.665871,"loop_unit_best_seconds":0.004474,"loop_unit_p90_seconds":0.005761},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+
+=== CASE own threads: box runs 4 loops on 2 CPUs, no limit, no neighbour | round 3
+{"verdict":"cannot_tell","causes":[],"unclear":["own_threads_competing"],"window_seconds":10.003,"numbers":{"cpu_used_seconds":20.005821,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":10.003065,"cpu_wait_not_running_seconds":0.000096,"cpu_wait_outside_seconds":0.000096,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":0.000000,"host_idle_seconds":0.000000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.240100,"loop_waited_seconds":0.437107,"loop_unit_best_seconds":0.004996,"loop_unit_p90_seconds":0.006329},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+
+=== CASE disk: box reads /dev/vda with direct I/O in a loop | round 3
+{"verdict":"cause_found","causes":["disk_wait"],"unclear":[],"window_seconds":10.000,"numbers":{"cpu_used_seconds":1.783146,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":0.181587,"cpu_wait_not_running_seconds":0.181587,"cpu_wait_outside_seconds":0.181587,"disk_wait_seconds":7.015929,"host_cpus":2,"host_others_used_seconds":2.826854,"host_idle_seconds":15.400000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.272144,"loop_waited_seconds":0.000041,"loop_unit_best_seconds":0.005601,"loop_unit_p90_seconds":0.007392},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+
+=== CASE own threads, small neighbour: box runs 4 loops, neighbour 1 loop capped at 0.2 cores, same 2 CPUs | round 3
+{"verdict":"cause_found","causes":["others_on_host"],"unclear":["own_threads_competing"],"window_seconds":10.000,"numbers":{"cpu_used_seconds":17.998413,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":6.001053,"cpu_wait_not_running_seconds":1.001082,"cpu_wait_outside_seconds":1.001082,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":2.001587,"host_idle_seconds":0.000000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.264121,"loop_waited_seconds":0.800886,"loop_unit_best_seconds":0.005668,"loop_unit_p90_seconds":0.006815},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+Killed
+
+=== CASE neighbour, bursty box: box does short jobs with sleeps, neighbour 4 loops on the same 2 CPUs | round 3
+{"verdict":"cause_found","causes":["others_on_host"],"unclear":[],"window_seconds":10.000,"numbers":{"cpu_used_seconds":2.818811,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":1.605589,"cpu_wait_not_running_seconds":1.461435,"cpu_wait_outside_seconds":1.461435,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":17.161189,"host_idle_seconds":0.000000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.262565,"loop_waited_seconds":0.227356,"loop_unit_best_seconds":0.004955,"loop_unit_p90_seconds":0.006789},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+Killed
+
+=== CASE limit not reached: own limit 1.5 cores, box runs 1 loop, neighbour 4 loops on the same 2 CPUs | round 3
+{"verdict":"cause_found","causes":["others_on_host"],"unclear":["own_threads_competing"],"window_seconds":10.006,"numbers":{"cpu_used_seconds":4.955165,"cpu_limit_cores":1.500,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":100,"limit_above_paused_seconds":0.000000,"cpu_wait_seconds":5.621664,"cpu_wait_not_running_seconds":5.050790,"cpu_wait_outside_seconds":5.050790,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":15.054835,"host_idle_seconds":0.000000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.273249,"loop_waited_seconds":0.834792,"loop_unit_best_seconds":0.005062,"loop_unit_p90_seconds":0.007503},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+Killed
+
+=== CASE limit 0.5 cores on the parent group and a neighbour: box runs 1 loop, neighbour 4 on the same 2 CPUs | round 3
+{"verdict":"cause_found","causes":["others_on_host"],"unclear":[],"window_seconds":10.000,"numbers":{"cpu_used_seconds":4.858629,"cpu_limit_cores":null,"own_limit_paused_seconds":0.000000,"own_limit_paused_periods":0,"own_limit_periods":0,"limit_above_paused_seconds":0.117754,"cpu_wait_seconds":5.005288,"cpu_wait_not_running_seconds":5.005288,"cpu_wait_outside_seconds":4.887534,"disk_wait_seconds":0.000000,"host_cpus":2,"host_others_used_seconds":15.141371,"host_idle_seconds":0.000000,"host_steal_seconds":0.000000,"loop_on_cpu_seconds":0.244988,"loop_waited_seconds":0.631337,"loop_unit_best_seconds":0.005014,"loop_unit_p90_seconds":0.006680},"missing":{},"notes":["Steal is 0 and has been 0 since the machine started. That can mean there was none, or that this machine does not report it. It is not proof that nobody else used the physical CPU."]}
+Killed
