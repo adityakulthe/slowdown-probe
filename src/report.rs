@@ -11,6 +11,7 @@ impl Verdict {
     pub const fn id(self) -> &'static str {
         match self {
             Self::CauseFound => "cause_found",
+            Self::PartlyExplained => "partly_explained",
             Self::NoSlowdownSeen => "no_slowdown_seen",
             Self::CannotTell => "cannot_tell",
         }
@@ -18,9 +19,11 @@ impl Verdict {
 }
 
 impl Cause {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::OthersOnHost,
         Self::OwnCpuLimit,
+        Self::LimitInside,
+        Self::MemoryWait,
         Self::CpuLimitAbove,
         Self::DiskWait,
         Self::HypervisorSteal,
@@ -31,6 +34,8 @@ impl Cause {
         match self {
             Self::OthersOnHost => "others_on_host",
             Self::OwnCpuLimit => "own_cpu_limit",
+            Self::LimitInside => "cpu_limit_inside_container",
+            Self::MemoryWait => "memory_wait",
             Self::CpuLimitAbove => "cpu_limit_above_container",
             Self::DiskWait => "disk_wait",
             Self::HypervisorSteal => "hypervisor_steal",
@@ -41,6 +46,8 @@ impl Cause {
         match self {
             Self::OthersOnHost => "waiting for CPU because of others on the host",
             Self::OwnCpuLimit => "this container's own CPU limit",
+            Self::LimitInside => "a CPU limit on a part of this container",
+            Self::MemoryWait => "waiting for memory",
             Self::CpuLimitAbove => "a CPU limit set above this container",
             Self::DiskWait => "waiting for disk",
             Self::HypervisorSteal => "hypervisor steal",
@@ -57,6 +64,14 @@ impl Cause {
             Self::OwnCpuLimit => {
                 "The kernel paused this container because it used up its CPU limit. \
                  A neighbour does not cause this."
+            }
+            Self::LimitInside => {
+                "The kernel paused a group of programs inside this container because that group \
+                 used up its own CPU limit. The rest of the container was not paused by it."
+            }
+            Self::MemoryWait => {
+                "Work in this container was waiting for memory: the kernel had to free some first, \
+                 or read back what it had dropped. A memory limit that is too low does this."
             }
             Self::CpuLimitAbove => {
                 "The kernel paused this container because of a CPU limit on a group that \
@@ -83,6 +98,14 @@ impl Unclear {
             Self::OutsideNotIdentified => "outside_not_identified",
             Self::WaitNotSplit => "wait_not_split",
             Self::MixedWithLimit => "mixed_with_limit",
+            Self::OwnThreadsOrOthers => "own_threads_or_others",
+            Self::LimitNotSized => "limit_not_sized",
+            Self::AveragedOverCpus => "averaged_over_cpus",
+            Self::OnlyPartMeasured => "only_part_measured",
+            Self::OnlyProbeRan => "only_probe_ran",
+            Self::IoWithoutDisk => "io_without_disk",
+            Self::ProbeDidNotRun => "probe_did_not_run",
+            Self::WorkRateLow => "work_rate_low",
             Self::LoopWaited => "loop_waited",
             Self::WorkRateVaried => "work_rate_varied",
             Self::SignalsMissing => "signals_missing",
@@ -118,6 +141,14 @@ impl Unclear {
                  wait. Unreported steal, a shared CPU core or a changing clock speed can all do \
                  this, and they look the same from here."
             }
+            Self::OwnThreadsOrOthers
+            | Self::LimitNotSized
+            | Self::AveragedOverCpus
+            | Self::OnlyPartMeasured
+            | Self::OnlyProbeRan
+            | Self::IoWithoutDisk
+            | Self::ProbeDidNotRun
+            | Self::WorkRateLow => "",
             Self::SignalsMissing => {
                 "Some numbers could not be read (listed below), so other causes cannot be ruled \
                  out."
@@ -147,6 +178,7 @@ fn size(cause: Cause, n: &Numbers) -> Option<String> {
         Cause::OwnCpuLimit => n.throttle.as_ref().ok().map(|t| {
             format!("It was paused in {} of {} limit periods.", t.throttled_periods, t.periods)
         }),
+        Cause::LimitInside | Cause::MemoryWait => None,
         Cause::CpuLimitAbove => n
             .throttled_above
             .as_ref()
@@ -293,15 +325,15 @@ impl Value {
 #[must_use]
 pub fn text(r: &Report) -> String {
     let mut headline = match r.verdict {
-        Verdict::CauseFound => {
-            r.causes.iter().map(|c| c.title()).collect::<Vec<_>>().join("; and ")
+        Verdict::CauseFound | Verdict::PartlyExplained => {
+            r.causes.iter().map(|c| c.what.title()).collect::<Vec<_>>().join("; and ")
         }
         Verdict::NoSlowdownSeen => "no slowdown seen in the signals this container can read".into(),
         Verdict::CannotTell => "cannot tell".into(),
     };
     if r.verdict == Verdict::CauseFound {
         for u in &r.unclear {
-            headline.push_str(match u {
+            headline.push_str(match u.what {
                 Unclear::OwnThreadsCompeting => "; its own threads also waited for each other",
                 Unclear::MixedWithLimit => "; others on the host may have added to it",
                 _ => "",
@@ -309,13 +341,13 @@ pub fn text(r: &Report) -> String {
         }
     }
     let mut lines = vec![format!("VERDICT: {headline}"), String::new()];
-    for c in &r.causes {
-        let size = size(*c, &r.numbers).map_or_default(|s| format!(" {s}"));
+    for c in r.causes.iter().map(|c| c.what) {
+        let size = size(c, &r.numbers).map_or_default(|s| format!(" {s}"));
         lines.push(format!("- {}{size}", c.meaning()));
     }
-    for u in &r.unclear {
+    for u in r.unclear.iter().map(|u| u.what) {
         let size = own_queue(&r.numbers)
-            .filter(|_| *u == Unclear::OwnThreadsCompeting)
+            .filter(|_| u == Unclear::OwnThreadsCompeting)
             .map_or_default(|d| {
                 format!(
                     " About {:.2} s of the {:.1} s.",
@@ -361,8 +393,8 @@ pub fn json(r: &Report) -> String {
         "{{\"verdict\":{},\"causes\":{},\"unclear\":{},\"window_seconds\":{:.3},\
          \"numbers\":{{{}}},\"missing\":{{{}}},\"notes\":{}}}\n",
         quote(r.verdict.id()),
-        list(r.causes.iter().map(|c| c.id()).collect()),
-        list(r.unclear.iter().map(|u| u.id()).collect()),
+        list(r.causes.iter().map(|c| c.what.id()).collect()),
+        list(r.unclear.iter().map(|u| u.what.id()).collect()),
         r.numbers.window.as_secs_f64(),
         numbers.join(","),
         missing.join(","),
@@ -386,7 +418,7 @@ pub fn metrics(r: &Report) -> String {
          # TYPE slowdown_probe_cause gauge\n",
     );
     for c in Cause::ALL {
-        let on = u8::from(r.causes.contains(&c));
+        let on = u8::from(r.causes.iter().any(|f| f.what == c));
         push(&mut out, format_args!("slowdown_probe_cause{{cause=\"{}\"}} {on}\n", c.id()));
     }
     for (name, label, value) in rows(&r.numbers) {

@@ -10,8 +10,11 @@ use crate::sample::{Limit, Missing, Pressure, Reading, Sample, Throttle, UnitTim
 pub enum Cause {
     OthersOnHost,
     OwnCpuLimit,
+    /// A limit on a cgroup inside this container, for example on one service.
+    LimitInside,
     CpuLimitAbove,
     DiskWait,
+    MemoryWait,
     HypervisorSteal,
 }
 
@@ -21,24 +24,56 @@ pub enum Cause {
 pub enum Unclear {
     /// Tasks waited while this container was itself running on the same CPU.
     OwnThreadsCompeting,
+    /// The same, while others used the CPUs so much that they may have forced the threads together.
+    OwnThreadsOrOthers,
     /// Something outside held the CPU: other work, or a limit that is not visible from here.
     OutsideNotIdentified,
-    /// Limit pauses and other waits overlap, and the host was busy with other work as well.
+    /// A limit paused the container, but how long is only known as a sum over CPUs.
+    LimitNotSized,
+    /// Limit pauses and other waits overlap, and others used the CPUs as well.
     MixedWithLimit,
     /// The kernel does not say whether the wait came from inside or outside.
     WaitNotSplit,
-    /// The probe's own loop waited although the container's pressure is low.
+    /// The kernel's average over CPUs is low, but the wait may have hit one CPU hard.
+    AveragedOverCpus,
+    /// Only a part of the container could be measured.
+    OnlyPartMeasured,
+    /// Nothing but the probe ran, so there was no work that could have been slowed.
+    OnlyProbeRan,
+    /// Tasks waited for I/O, but hardly any disk operation was counted.
+    IoWithoutDisk,
+    /// The probe did not run for a while, for example because the container was frozen.
+    ProbeDidNotRun,
+    /// The probe's own loop waited although the container's pressure is low or unknown.
     LoopWaited,
     /// The same work took much longer at some moments with no wait recorded.
     WorkRateVaried,
+    /// The same work was slower in the whole window than when the probe started.
+    WorkRateLow,
     /// At least one signal needed for a "nothing seen" answer is missing.
     SignalsMissing,
+}
+
+/// How long, as far as the numbers allow. Zero to zero means the size is not known.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Range {
+    pub at_least: Duration,
+    pub at_most: Duration,
+}
+
+/// A cause, or a reason for doubt, with its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Finding<T> {
+    pub what: T,
+    pub size: Range,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Verdict {
     CauseFound,
+    /// A cause was found, but a larger wait has no proven cause.
+    PartlyExplained,
     NoSlowdownSeen,
     CannotTell,
 }
@@ -83,8 +118,10 @@ pub struct Numbers {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     pub verdict: Verdict,
-    pub causes: Vec<Cause>,
-    pub unclear: Vec<Unclear>,
+    /// Largest first.
+    pub causes: Vec<Finding<Cause>>,
+    /// Largest first.
+    pub unclear: Vec<Finding<Unclear>>,
     pub numbers: Numbers,
 }
 
@@ -169,7 +206,19 @@ pub fn classify(before: &Sample, after: &Sample) -> Report {
         (true, false) => Verdict::CannotTell,
         (true, true) => Verdict::NoSlowdownSeen,
     };
-    Report { verdict, causes, unclear, numbers }
+    let sized = |size| size;
+    Report {
+        verdict,
+        causes: causes
+            .into_iter()
+            .map(|what| Finding { what, size: sized(Range::default()) })
+            .collect(),
+        unclear: unclear
+            .into_iter()
+            .map(|what| Finding { what, size: sized(Range::default()) })
+            .collect(),
+        numbers,
+    }
 }
 
 enum Outside {
