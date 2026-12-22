@@ -86,13 +86,16 @@ impl Cause {
             }
             Self::DiskWait => {
                 "Work in this container was waiting for disk. This does not say why the disk was \
-                 slow. A low memory limit can cause it too, by making the kernel read files again."
+                 slow. A low memory limit can cause it too, by making the kernel read files again. \
+                 Threads that wait for new requests with io_uring are counted as well, \
+                 so the lower size is only what a fast disk needs for the counted operations."
             }
             Self::HypervisorSteal => {
                 "The machine under this container is virtual and did not get all the CPU time it \
                  asked for. The cause can be other virtual machines or a cap on this one. The lost \
-                 time is counted for the whole machine. The size here is an estimate: this \
-                 container's part by its share of the CPU use."
+                 time is counted for the whole machine, as a sum over CPUs. The size here is an \
+                 estimate: this container's part by its share of the CPU use, for each CPU that it \
+                 kept busy."
             }
         }
     }
@@ -134,7 +137,9 @@ impl Unclear {
             Self::AveragedOverCpus => "the low average over all CPUs may hide a longer wait on one",
             Self::OnlyPartMeasured => "only a part of this container could be measured",
             Self::OnlyProbeRan => "nothing but this probe ran",
-            Self::IoWithoutDisk => "work waited for I/O, but there was no matching disk traffic",
+            Self::IoWithoutDisk => {
+                "work waited for I/O, but there was too little disk traffic to explain it"
+            }
             Self::ProbeDidNotRun => "the probe itself did not run for a while",
             Self::LoopWaited => "the probe's own loop waited for a CPU",
             Self::WorkRateVaried => "the same work took much longer at some moments",
@@ -196,9 +201,9 @@ impl Unclear {
                  may have been frozen, or the machine suspended."
             }
             Self::LoopWaited => {
-                "The probe's own small work loop had to wait for a CPU, and the container's own \
-                 threads do not explain that. Whether other work here was delayed as well is not \
-                 known."
+                "The probe's own small work loop had to wait for a CPU. Work outside this container \
+                 can be the reason, or its own threads if its CPU pressure could not be read in \
+                 full. Whether other work here was delayed as well is not known."
             }
             Self::WorkRateVaried => {
                 "The same small piece of work took much longer at some moments, with no recorded \
@@ -404,7 +409,7 @@ fn host_rows(n: &Numbers) -> Vec<Row> {
         ),
         ("host_irq_seconds", "Interrupt work on them", host(|h| Value::Seconds(h.irq))),
         ("host_idle_seconds", "Idle time on them", host(|h| Value::Seconds(h.idle))),
-        ("host_steal_seconds", "Steal on them, as reported", host(|h| Value::Seconds(h.steal))),
+        ("host_steal_seconds", "Steal on them, sum over CPUs", host(|h| Value::Seconds(h.steal))),
     ]
 }
 
