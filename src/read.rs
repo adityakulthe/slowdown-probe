@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::sample::{CpuTime, Missing, Pressure, Reading, Sample, Throttle};
 
-/// `/proc/stat` counts in USER_HZ, which is 100 per second on x86 and Arm Linux.
+/// `/proc/stat` counts in `USER_HZ`, which is 100 per second on x86 and Arm Linux.
 const TICK: Duration = Duration::from_millis(10);
 
 /// Where the kernel files are. Tests point it at a copy.
