@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use crate::classify::{share, Cause, Numbers, Report, Unclear, Verdict};
+use crate::classify::{no_full_line, share, Cause, Numbers, Report, Unclear, Verdict};
 use crate::sample::{Missing, Reading};
 
 impl Verdict {
@@ -159,6 +159,7 @@ fn rows(n: &Numbers) -> Vec<(&'static str, &'static str, Reading<Value>)> {
         l.unit.ok_or(Missing::Implausible("no unit of work could be timed without an interruption"))
     });
     let cpu = n.cpu_pressure.as_ref().map_err(Clone::clone);
+    let full = cpu.clone().and_then(|p| p.full.map(Value::Seconds).ok_or_else(no_full_line));
     vec![
         ("cpu_used_seconds", "CPU time used by this container", seconds(&n.used)),
         (
@@ -182,8 +183,17 @@ fn rows(n: &Numbers) -> Vec<(&'static str, &'static str, Reading<Value>)> {
             "Paused by a limit above, summed over CPUs",
             seconds(&n.throttled_above),
         ),
-        ("cpu_wait_seconds", "Some work waited for a CPU", cpu.map(|p| Value::Seconds(p.some))),
-        ("cpu_wait_outside_seconds", "... held by something outside", seconds(&n.outside_wait)),
+        (
+            "cpu_wait_seconds",
+            "Some work waited for a CPU",
+            cpu.clone().map(|p| Value::Seconds(p.some)),
+        ),
+        ("cpu_wait_not_running_seconds", "... and none of it ran on that CPU", full),
+        (
+            "cpu_wait_outside_seconds",
+            "... after taking off all limit pauses",
+            seconds(&n.outside_wait),
+        ),
         (
             "disk_wait_seconds",
             "Some work waited for disk",
@@ -259,7 +269,7 @@ pub fn text(r: &Report) -> String {
     lines.extend(r.unclear.iter().map(|u| format!("- Not clear: {}", u.meaning())));
     lines.extend(notes(r).iter().map(|n| format!("- Note: {n}")));
     lines.push(String::new());
-    lines.push(format!("Numbers for the last {:.1} s:", r.numbers.window.as_secs_f64()));
+    lines.push(format!("Numbers for a window of {:.1} s:", r.numbers.window.as_secs_f64()));
     for (_, label, value) in rows(&r.numbers) {
         let value = match value {
             Ok(v) => v.text(r.numbers.window),

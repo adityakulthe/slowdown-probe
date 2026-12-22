@@ -94,6 +94,10 @@ const WINDOW_SHARE: f64 = 0.05;
 const DEMAND_SHARE: f64 = 0.20;
 /// as long as it also covers this share of the window.
 const DEMAND_FLOOR: f64 = 0.005;
+/// Below this idle share, queued work had no free CPU to move to.
+const HOST_FULL_IDLE: f64 = 0.05;
+/// Others count as having taken the room when they used this share of the CPUs.
+const OTHERS_SHARE: f64 = 0.20;
 /// Above this idle share, the CPUs were not full enough to blame other work by itself.
 const HOST_IDLE_MAX: f64 = 0.20;
 /// The 90th percentile of the loop's work unit over its best time.
@@ -120,6 +124,20 @@ pub fn classify(before: &Sample, after: &Sample) -> Report {
     if numbers.throttled_above.as_ref().is_ok_and(|t| matters(*t, &numbers)) {
         causes.push(Cause::CpuLimitAbove);
     }
+    let limited = causes.iter().any(|c| *c != Cause::OthersOnHost);
+    if limited && !causes.contains(&Cause::OthersOnHost) && others_may_be_hidden(&numbers) {
+        unclear.push(Unclear::MixedWithLimit);
+    }
+    let own_queue = numbers.cpu_pressure.as_ref().is_ok_and(|p| {
+        p.full
+            .is_some_and(|full| share(p.some.saturating_sub(full), numbers.window) >= WINDOW_SHARE)
+    });
+    if own_queue {
+        if causes.is_empty() && unclear.is_empty() && others_took_the_room(&numbers) {
+            causes.push(Cause::OthersOnHost);
+        }
+        unclear.push(Unclear::OwnThreadsCompeting);
+    }
     let cpu_explained = !causes.is_empty() || !unclear.is_empty();
 
     if numbers.io_pressure.as_ref().is_ok_and(|p| share(p.some, numbers.window) >= WINDOW_SHARE) {
@@ -132,11 +150,6 @@ pub fn classify(before: &Sample, after: &Sample) -> Report {
         causes.push(Cause::HypervisorSteal);
     }
 
-    if let Ok(Pressure { some, full: Some(full) }) = numbers.cpu_pressure {
-        if share(some.saturating_sub(full), numbers.window) >= WINDOW_SHARE {
-            unclear.push(Unclear::OwnThreadsCompeting);
-        }
-    }
     if let Ok(l) = &numbers.probe_loop {
         let waited = share(l.waiting, l.waiting + l.on_cpu) >= DEMAND_SHARE;
         if waited && !cpu_explained && unclear.is_empty() {
@@ -195,6 +208,29 @@ fn outside(n: &Numbers) -> Outside {
     }
 }
 
+/// The container's threads queued behind each other, but only because others used the other CPUs.
+///
+/// The kernel may put all of one container's threads on one CPU and a neighbour on the next. Then
+/// `full` stays at zero although the neighbour is the reason for the queue.
+fn others_took_the_room(n: &Numbers) -> bool {
+    let (Ok(host), Ok(others)) = (&n.host, &n.others) else { return false };
+    let total = host.busy + host.idle + host.steal;
+    share(host.idle, total) < HOST_FULL_IDLE && share(*others, total) >= OTHERS_SHARE
+}
+
+/// Limit pauses are summed over CPUs and `full` is an average, so taking all of them off can
+/// remove real waits too. This takes off the least they can account for instead.
+fn others_may_be_hidden(n: &Numbers) -> bool {
+    let (Ok(host), Ok(others), Ok(throttle)) = (&n.host, &n.others, &n.throttle) else {
+        return false;
+    };
+    let Ok(Pressure { full: Some(full), .. }) = n.cpu_pressure else { return false };
+    let paused = throttle.time + n.throttled_above.as_ref().map_or(Duration::ZERO, |t| *t);
+    let at_most = full.saturating_sub(paused / host.cpus.max(1));
+    let idle = share(host.idle, host.busy + host.idle + host.steal);
+    matters(at_most, n) && *others >= at_most / 2 && idle < HOST_IDLE_MAX
+}
+
 fn matters(wait: Duration, n: &Numbers) -> bool {
     let of_window = share(wait, n.window);
     let of_demand = n.used.as_ref().map_or(0.0, |used| share(wait, wait + *used));
@@ -240,9 +276,7 @@ fn measure(before: &Sample, after: &Sample) -> Numbers {
         both(&throttle, &throttled_any_level).map(|(own, any)| any.saturating_sub(own.time));
     let cpu_pressure = pressure(&before.cpu_pressure, &after.cpu_pressure, "CPU pressure");
     let outside_wait = both(&cpu_pressure, &throttle).and_then(|(p, own)| {
-        let full = p
-            .full
-            .ok_or(Missing::NoField { path: "cpu.pressure".into(), field: "\"full\" line" })?;
+        let full = p.full.ok_or_else(no_full_line)?;
         // Throttled time is summed over CPUs and `full` is not, so this can only be too small.
         let above = throttled_above.as_ref().map_or(Duration::ZERO, |t| *t);
         Ok(full.saturating_sub(own.time + above))
@@ -269,6 +303,10 @@ fn measure(before: &Sample, after: &Sample) -> Numbers {
         others,
         probe_loop,
     }
+}
+
+pub(crate) fn no_full_line() -> Missing {
+    Missing::NoField { path: "cpu.pressure".into(), field: "\"full\" line" }
 }
 
 fn both<'a, A, B>(a: &'a Reading<A>, b: &'a Reading<B>) -> Reading<(&'a A, &'a B)> {

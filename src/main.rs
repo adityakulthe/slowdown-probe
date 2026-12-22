@@ -6,15 +6,17 @@ use std::time::Duration;
 
 use slowdown_probe::read::Source;
 use slowdown_probe::report;
+use slowdown_probe::serve::{listen, serve};
 use slowdown_probe::work::{measure, Work};
 
 const HELP: &str = "\
 slowdown-probe: says what slowed this container, and when it cannot tell
 
-Usage: slowdown-probe [--window 10s] [--json]
+Usage: slowdown-probe [--window 10s] [--json | --serve]
 
   --window TIME   how long to measure: 1500ms, 10s or 5m (from 1s to 1h, default 10s)
   --json          print one JSON object
+  --serve         keep measuring; GET / and /metrics on the port in PORT (default 8080)
   --help          print this text
   --version       print the version
 
@@ -27,17 +29,19 @@ enum Command {
     Help,
     Version,
     Once { window: Duration, json: bool },
+    Serve { window: Duration },
 }
 
 fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let mut window = Duration::from_secs(10);
-    let mut json = false;
+    let (mut json, mut serve) = (false, false);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(Command::Help),
             "--version" | "-V" => return Ok(Command::Version),
             "--json" => json = true,
+            "--serve" => serve = true,
             "--window" => {
                 let value = args.next().ok_or("--window needs a time, for example 10s")?;
                 window = parse_window(&value)?;
@@ -48,7 +52,11 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
             },
         }
     }
-    Ok(Command::Once { window, json })
+    match (serve, json) {
+        (true, true) => Err("--serve and --json cannot be used together".into()),
+        (true, false) => Ok(Command::Serve { window }),
+        (false, json) => Ok(Command::Once { window, json }),
+    }
 }
 
 fn parse_window(text: &str) -> Result<Duration, String> {
@@ -69,6 +77,12 @@ fn parse_window(text: &str) -> Result<Duration, String> {
         .ok_or_else(|| format!("bad window {text:?}: use a time from 1s to 1h, for example 10s"))
 }
 
+fn parse_port(value: Option<&str>) -> Result<u16, String> {
+    value.map_or(Ok(8080), |v| {
+        v.parse().ok().filter(|p| *p > 0).ok_or_else(|| format!("bad PORT {v:?}"))
+    })
+}
+
 fn run(command: &Command) -> io::Result<()> {
     let out = match *command {
         Command::Help => HELP.to_string(),
@@ -81,7 +95,18 @@ fn run(command: &Command) -> io::Result<()> {
                 report::text(&r)
             }
         }
+        Command::Serve { window } => {
+            let port = std::env::var_os("PORT").map(|p| p.to_string_lossy().into_owned());
+            let port = parse_port(port.as_deref()).map_err(io::Error::other)?;
+            let listener = listen(port)?;
+            print(&format!("listening on {}\n", listener.local_addr()?))?;
+            return serve(&listener, Source::default(), window);
+        }
     };
+    print(&out)
+}
+
+fn print(out: &str) -> io::Result<()> {
     io::stdout().lock().write_all(out.as_bytes())
 }
 
@@ -120,11 +145,21 @@ mod tests {
     }
 
     #[test]
+    fn port_comes_from_the_environment() {
+        assert_eq!(parse_port(None), Ok(8080));
+        assert_eq!(parse_port(Some("3000")), Ok(3000));
+        for bad in ["", "0", "70000", "x"] {
+            assert!(parse_port(Some(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn bad_options_are_refused() {
         for bad in ["0s", "500ms", "2h", "10", "s", "-5s", "99999999999999999999s", "", "9é"] {
             assert!(args(&["--window", bad]).is_err(), "{bad}");
         }
         assert!(args(&["--window"]).is_err());
         assert!(args(&["--jsn"]).is_err());
+        assert!(args(&["--serve", "--json"]).is_err());
     }
 }

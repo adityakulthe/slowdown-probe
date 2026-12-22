@@ -4,4 +4,5 @@ pub mod classify;
 pub mod read;
 pub mod report;
 pub mod sample;
+pub mod serve;
 pub mod work;

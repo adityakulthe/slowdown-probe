@@ -45,3 +45,5 @@ opt-level = "z"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+# A crash must stop the whole process, so that the platform sees it.
+panic = "abort"
