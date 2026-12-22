@@ -70,7 +70,10 @@ fn unit_for(limit: Option<Limit>) -> Option<Duration> {
 pub fn measure(source: &Source, work: Work, window: Duration) -> Report {
     let start = Instant::now();
     let mut before = source.sample(start.elapsed());
-    before.probe_loop = thread_totals(source, Duration::ZERO, None);
+    // The kernel adds up a thread's CPU time at its next timer tick or sleep. A new thread can read
+    // zero until then, so only the reading after the window can show a counter that does not work.
+    before.probe_loop =
+        source.this_thread().map(|(on_cpu, waiting)| Loop { on_cpu, waiting, ..Loop::default() });
 
     let planned = unit_for(source.tightest_limit());
     let mut units = Vec::new();
@@ -94,7 +97,7 @@ pub fn measure(source: &Source, work: Work, window: Duration) -> Report {
     sleep(window.saturating_sub(start.elapsed()));
 
     let mut after = source.sample(start.elapsed());
-    after.probe_loop = thread_totals(source, slept, planned.and_then(|p| unit_time(units, p)));
+    after.probe_loop = loop_totals(source, slept, planned.and_then(|p| unit_time(units, p)));
     classify(&before, &after)
 }
 
@@ -116,7 +119,7 @@ fn clean_unit(wall: Duration, with_reads: Duration, queued: Duration) -> Option<
     (with_reads.saturating_sub(wall) <= READS_MAX).then(|| wall.checked_sub(queued)).flatten()
 }
 
-fn thread_totals(source: &Source, slept: Duration, unit: Option<UnitTime>) -> Reading<Loop> {
+fn loop_totals(source: &Source, slept: Duration, unit: Option<UnitTime>) -> Reading<Loop> {
     let (on_cpu, waiting) = source.this_thread()?;
     if on_cpu.is_zero() {
         return Err(Missing::Implausible("this thread's schedstat is all zero"));
@@ -160,6 +163,29 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         let slept = report.numbers.probe_loop.unwrap().slept;
         assert!(slept > window.mul_f64(0.9) && slept <= window, "{slept:?}");
+    }
+
+    #[test]
+    fn a_new_thread_may_start_at_zero_but_not_stay_there() {
+        let dir = std::env::temp_dir().join(format!("slowdown-probe-fresh-{}", std::process::id()));
+        let file = dir.join("thread-self/schedstat");
+        std::fs::create_dir_all(dir.join("thread-self")).unwrap();
+        let source = Source { proc: dir.clone(), cgroup: "/nonexistent".into() };
+        let ran = |later: &'static str| {
+            std::fs::write(&file, "0 5000 1\n").unwrap();
+            let file = file.clone();
+            let kernel = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                std::fs::write(file, later).unwrap();
+            });
+            let report = measure(&source, Work { rounds: 1_000 }, Duration::from_millis(400));
+            kernel.join().unwrap();
+            report.numbers.probe_loop.map(|l| l.on_cpu)
+        };
+        let (started, stayed) = (ran("7000000 5000 2\n"), ran("0 0 0\n"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(started, Ok(Duration::from_millis(7)));
+        assert!(matches!(stayed, Err(Missing::Implausible(_))), "{stayed:?}");
     }
 
     #[test]
