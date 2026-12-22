@@ -67,6 +67,26 @@ fn a_silent_client_is_dropped_and_blocks_nobody() {
     assert!(started.elapsed() < Duration::from_secs(1));
 
     silent.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    assert_eq!(silent.read(&mut [0; 8]).unwrap(), 0, "closed without an answer");
+    let mut answer = String::new();
+    silent.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 408 "), "{answer}");
     assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn idle_connections_do_not_lock_others_out() {
+    let address = start(Duration::from_secs(60));
+    let idle: Vec<_> = (0..40).map(|_| TcpStream::connect(address).unwrap()).collect();
+    let started = Instant::now();
+    assert!(ask(address, "GET / HTTP/1.1\r\n\r\n").contains("200 OK"));
+    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    drop(idle);
+}
+
+#[test]
+fn large_headers_are_served_or_refused_with_an_answer() {
+    let address = start(Duration::from_secs(60));
+    let with = |n: usize| format!("GET / HTTP/1.1\r\nCookie: {}\r\n\r\n", "x".repeat(n));
+    assert!(ask(address, &with(8_000)).starts_with("HTTP/1.1 200 "));
+    assert!(ask(address, &with(40_000)).starts_with("HTTP/1.1 431 "));
 }

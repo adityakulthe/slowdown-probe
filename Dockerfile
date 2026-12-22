@@ -8,7 +8,7 @@ RUN cargo build --release --locked && cp target/release/slowdown-probe /slowdown
 FROM scratch
 COPY --from=build /slowdown-probe /slowdown-probe
 USER 65532:65532
-# The probe keeps no state, and as PID 1 it would ignore SIGTERM.
+# The probe keeps no state, and as PID 1 it would ignore SIGTERM. Use `docker run --init` for Ctrl-C.
 STOPSIGNAL SIGKILL
 ENTRYPOINT ["/slowdown-probe"]
-CMD ["--serve"]
+CMD ["--serve", "--listen", "::"]
