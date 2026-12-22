@@ -56,7 +56,8 @@ pub type Reading<T> = Result<T, Missing>;
 pub enum Scope {
     /// The top cgroup this container can see, so everything inside the container is counted.
     Container,
-    /// Only this cgroup. The rest of the container, if there is more, looks like "others".
+    /// This cgroup, found in the machine's tree. The rest of the container, if there is more,
+    /// looks like "others".
     Part(String),
 }
 

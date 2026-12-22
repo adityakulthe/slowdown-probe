@@ -542,6 +542,21 @@ fn a_part_of_the_container_is_never_the_base_for_blaming_others() {
 }
 
 #[test]
+fn in_the_machines_tree_it_says_that_the_whole_container_is_not_known() {
+    let r = NEIGHBOUR.report_with(|s| s.scope = Scope::Part("/box/one".into()));
+    let plain = text(&r).split_whitespace().collect::<Vec<_>>().join(" ");
+    for words in [
+        "it is not known if the whole container was measured",
+        "without --cgroupns=host",
+        "Measured: the cgroup /box/one; not known if that is the whole container",
+    ] {
+        assert!(plain.contains(words), "{words}: {plain}");
+    }
+    assert!(!plain.contains("not the whole container"), "{plain}");
+    assert!(json(&r).contains("\"only_part_measured\""), "{}", json(&r));
+}
+
+#[test]
 fn an_average_over_many_cpus_can_hide_a_wait() {
     // 8 CPUs, 2 s of work. If all the wait was on one CPU at a time, it is 0.8 s, not 0.1 s.
     let small = Window {

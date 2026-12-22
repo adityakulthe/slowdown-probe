@@ -135,7 +135,7 @@ impl Unclear {
             Self::MixedWithLimit => "others may have added to the limit's pauses",
             Self::WaitNotSplit => "work waited for a CPU, from inside or outside",
             Self::AveragedOverCpus => "the low average over all CPUs may hide a longer wait on one",
-            Self::OnlyPartMeasured => "only a part of this container could be measured",
+            Self::OnlyPartMeasured => "it is not known if the whole container was measured",
             Self::OnlyProbeRan => "nothing but this probe ran",
             Self::IoWithoutDisk => {
                 "work waited for I/O, but there was too little disk traffic to explain it"
@@ -183,9 +183,11 @@ impl Unclear {
                  average is low, but one thread on one CPU may have waited up to this long."
             }
             Self::OnlyPartMeasured => {
-                "Only the cgroup named below could be measured, not the whole container. What held \
-                 the CPU can be another part of this same container, so others on the host and \
-                 limits above are not blamed."
+                "The machine's whole cgroup tree is visible here, so the probe cannot know whether \
+                 the cgroup named below is the whole container or only a part of it. What held the \
+                 CPU can be another part of this same container, so others on the host and limits \
+                 above are not blamed. For a full answer, give the container its own cgroup \
+                 namespace: in Docker without --cgroupns=host, in Kubernetes without privileged."
             }
             Self::OnlyProbeRan => {
                 "Only this probe ran in the container, so the wait is its own. It says nothing \
@@ -518,7 +520,7 @@ pub fn text(r: &Report) -> String {
 fn measured(scope: &Scope) -> String {
     match scope {
         Scope::Container => "the whole container".into(),
-        Scope::Part(path) => format!("only the cgroup {path}"),
+        Scope::Part(path) => format!("the cgroup {path}; not known if that is the whole container"),
     }
 }
 

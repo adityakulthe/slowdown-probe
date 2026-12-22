@@ -40,7 +40,7 @@ pub enum Unclear {
     WaitNotSplit,
     /// The kernel's average over CPUs is low, but the wait may have hit one CPU hard.
     AveragedOverCpus,
-    /// Only a part of the container could be measured.
+    /// It is not known if the whole container was measured.
     OnlyPartMeasured,
     /// Nothing but the probe ran, so there was no work that could have been slowed.
     OnlyProbeRan,
