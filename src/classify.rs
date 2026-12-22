@@ -231,7 +231,8 @@ fn others_may_be_hidden(n: &Numbers) -> bool {
     matters(at_most, n) && *others >= at_most / 2 && idle < HOST_IDLE_MAX
 }
 
-fn matters(wait: Duration, n: &Numbers) -> bool {
+/// Whether a wait is long enough to report.
+pub(crate) fn matters(wait: Duration, n: &Numbers) -> bool {
     let of_window = share(wait, n.window);
     let of_demand = n.used.as_ref().map_or(0.0, |used| share(wait, wait + *used));
     of_window >= WINDOW_SHARE || (of_window >= DEMAND_FLOOR && of_demand >= DEMAND_SHARE)

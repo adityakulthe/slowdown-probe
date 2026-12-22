@@ -85,7 +85,6 @@ fn reads_a_cgroup_v2_container() {
     assert_eq!(host.keys().copied().collect::<Vec<_>>(), [1, 3]);
     assert_eq!(host[&1].busy, Duration::from_millis(280));
     assert_eq!(host[&1].idle, Duration::from_millis(3_100));
-    assert_eq!(host[&1].iowait, Duration::from_millis(100));
     assert_eq!(host[&1].steal, Duration::from_millis(300));
 }
 

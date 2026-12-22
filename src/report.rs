@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use crate::classify::{no_full_line, share, Cause, Numbers, Report, Unclear, Verdict};
+use crate::classify::{matters, no_full_line, share, Cause, Numbers, Report, Unclear, Verdict};
 use crate::sample::{Missing, Reading};
 
 impl Verdict {
@@ -125,6 +125,48 @@ impl Unclear {
     }
 }
 
+/// How much of the window a cause covers, in words.
+fn size(cause: Cause, n: &Numbers) -> Option<String> {
+    let window = n.window.as_secs_f64();
+    let seconds = |d: Duration| format!("{:.2} s of the {window:.1} s", d.as_secs_f64());
+    match cause {
+        Cause::OthersOnHost => {
+            let direct = n.outside_wait.as_ref().ok().filter(|w| matters(**w, n));
+            let others = n.others.as_ref().ok();
+            direct.map(|w| format!("At least {}.", seconds(*w))).or_else(|| {
+                others.map(|o| {
+                    format!(
+                        "Its threads queued while others used {:.2} s of CPU time and no CPU was \
+                         free, so the exact share is not known.",
+                        o.as_secs_f64()
+                    )
+                })
+            })
+        }
+        Cause::OwnCpuLimit => n.throttle.as_ref().ok().map(|t| {
+            format!("It was paused in {} of {} limit periods.", t.throttled_periods, t.periods)
+        }),
+        Cause::CpuLimitAbove => n
+            .throttled_above
+            .as_ref()
+            .ok()
+            .map(|d| format!("Paused for {:.2} s, added up over all CPUs.", d.as_secs_f64())),
+        Cause::DiskWait => {
+            n.io_pressure.as_ref().ok().map(|p| format!("About {}.", seconds(p.some)))
+        }
+        Cause::HypervisorSteal => n
+            .host
+            .as_ref()
+            .ok()
+            .map(|h| format!("{:.2} s, added up over {} CPUs.", h.steal.as_secs_f64(), h.cpus)),
+    }
+}
+
+fn own_queue(n: &Numbers) -> Option<Duration> {
+    let p = n.cpu_pressure.as_ref().ok()?;
+    Some(p.some.saturating_sub(p.full?))
+}
+
 /// Facts a reader needs in order not to read too much into the numbers.
 fn notes(r: &Report) -> Vec<&'static str> {
     let mut notes = Vec::new();
@@ -188,12 +230,8 @@ fn rows(n: &Numbers) -> Vec<(&'static str, &'static str, Reading<Value>)> {
             "Some work waited for a CPU",
             cpu.clone().map(|p| Value::Seconds(p.some)),
         ),
-        ("cpu_wait_not_running_seconds", "... and none of it ran on that CPU", full),
-        (
-            "cpu_wait_outside_seconds",
-            "... after taking off all limit pauses",
-            seconds(&n.outside_wait),
-        ),
+        ("cpu_wait_not_running_seconds", "Work waited, none of it ran on that CPU", full),
+        ("cpu_wait_outside_seconds", "The same, less all limit pauses", seconds(&n.outside_wait)),
         (
             "disk_wait_seconds",
             "Some work waited for disk",
@@ -257,16 +295,39 @@ impl Value {
 /// Plain-language report.
 #[must_use]
 pub fn text(r: &Report) -> String {
-    let headline = match r.verdict {
+    let mut headline = match r.verdict {
         Verdict::CauseFound => {
             r.causes.iter().map(|c| c.title()).collect::<Vec<_>>().join("; and ")
         }
         Verdict::NoSlowdownSeen => "no slowdown seen in the signals this container can read".into(),
         Verdict::CannotTell => "cannot tell".into(),
     };
+    if r.verdict == Verdict::CauseFound {
+        for u in &r.unclear {
+            headline.push_str(match u {
+                Unclear::OwnThreadsCompeting => "; its own threads also waited for each other",
+                Unclear::MixedWithLimit => "; others on the host may have added to it",
+                _ => "",
+            });
+        }
+    }
     let mut lines = vec![format!("VERDICT: {headline}"), String::new()];
-    lines.extend(r.causes.iter().map(|c| format!("- {}", c.meaning())));
-    lines.extend(r.unclear.iter().map(|u| format!("- Not clear: {}", u.meaning())));
+    for c in &r.causes {
+        let size = size(*c, &r.numbers).map_or_default(|s| format!(" {s}"));
+        lines.push(format!("- {}{size}", c.meaning()));
+    }
+    for u in &r.unclear {
+        let size = own_queue(&r.numbers)
+            .filter(|_| *u == Unclear::OwnThreadsCompeting)
+            .map_or_default(|d| {
+                format!(
+                    " About {:.2} s of the {:.1} s.",
+                    d.as_secs_f64(),
+                    r.numbers.window.as_secs_f64()
+                )
+            });
+        lines.push(format!("- Not clear: {}{size}", u.meaning()));
+    }
     lines.extend(notes(r).iter().map(|n| format!("- Note: {n}")));
     lines.push(String::new());
     lines.push(format!("Numbers for a window of {:.1} s:", r.numbers.window.as_secs_f64()));

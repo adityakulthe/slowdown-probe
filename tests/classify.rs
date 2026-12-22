@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use slowdown_probe::classify::{classify, Cause, Report, Unclear, Verdict};
+use slowdown_probe::report::text;
 use slowdown_probe::sample::{
     CpuTime, Loop, Missing, Pressure, Reading, Sample, Throttle, UnitTime,
 };
@@ -53,7 +54,6 @@ impl Window {
             let per_cpu = CpuTime {
                 busy: start + ms(busy) / 2,
                 idle: start + ms(idle) / 2,
-                iowait: Duration::ZERO,
                 steal: ms(self.steal_before + steal) / 2,
             };
             Ok(BTreeMap::from([(0, per_cpu), (3, per_cpu)]))
@@ -373,4 +373,17 @@ fn no_time_between_samples_cannot_be_classified() {
     let r = classify(&after, &after);
     assert_eq!(r.verdict, Verdict::CannotTell);
     assert_eq!(r.causes.len(), 0);
+}
+
+#[test]
+fn the_text_says_how_much_each_part_weighs() {
+    // From a real run: four busy threads of our own and a small neighbour on two CPUs.
+    let r = Window { used: 18_000, others: 2_000, cpu_some: 6_210, cpu_full: Some(990), ..QUIET }
+        .report();
+    let page = text(&r);
+    let headline = page.lines().next().unwrap();
+    assert!(headline.contains("others on the host"), "{headline}");
+    assert!(headline.contains("its own threads also waited for each other"), "{headline}");
+    assert!(page.contains("At least 0.99 s of the 10.0 s."), "{page}");
+    assert!(page.contains("About 5.22 s of the 10.0 s."), "{page}");
 }

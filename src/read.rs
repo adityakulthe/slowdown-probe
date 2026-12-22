@@ -111,7 +111,6 @@ impl Source {
                 CpuTime {
                     busy: time(&[user, nice, system, irq, softirq]),
                     idle: time(&[idle, iowait]),
-                    iowait: time(&[iowait]),
                     steal: time(&[steal]),
                 },
             );

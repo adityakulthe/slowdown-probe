@@ -53,9 +53,8 @@ pub type Reading<T> = Result<T, Missing>;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CpuTime {
     pub busy: Duration,
-    /// Idle plus iowait. The kernel says iowait alone is not reliable.
+    /// Idle plus iowait, which the kernel documents as not reliable by itself.
     pub idle: Duration,
-    pub iowait: Duration,
     pub steal: Duration,
 }
 
