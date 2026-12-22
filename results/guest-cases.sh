@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs slowdown-probe in small hand-made containers with a known cause of delay.
 #
-# Needs: root on a Linux machine you can load for ten minutes, 4 or more CPUs, cgroup v2 with
+# Needs: root on a Linux machine you can load for 15 minutes, 4 or more CPUs, cgroup v2 with
 # pressure files (kernel option psi=1 on some systems), and unshare and setpriv from util-linux.
 #
 #   PROBE=/path/to/slowdown-probe COMMIT=$(git rev-parse HEAD) DISK=/dev/vda sh guest-cases.sh

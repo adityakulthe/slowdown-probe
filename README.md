@@ -10,10 +10,10 @@ host, a CPU limit, disk, memory, hypervisor steal, or "cannot tell", with the re
 Start it **in the same container as your app**. As a separate service it only measures itself. It uses 2 to 3% of one CPU.
 
 A cause is named only when a direct measurement supports it. A large wait without a known cause is always shown too.
-Example from a test below, made with an older program, with a limit above the container and a busy neighbour:
+Example from a test below, with a limit above the container and a busy neighbour:
 
-    VERDICT: a CPU limit set above this container (3.7 to 7.1 s of 10.0 s); and not clear: others may have added to
-    the limit's pauses (up to 1.6 s of 10.0 s)
+    VERDICT: a CPU limit set above this container (3.6 to 7.2 s of 10.0 s); and not clear: others may have added to
+    the limit's pauses (up to 3.6 s of 10.0 s)
 
 ## What it can and cannot tell
 
@@ -51,25 +51,33 @@ address, also without `PORT`. With Docker, add `--init`.
 ## Measured results
 
 One virtual machine on a Mac: Linux 7.3.9 arm64, 4 virtual CPUs, `psi=1`. The containers were made by hand from cgroups
-and namespaces, mostly with 2 CPUs. 23 cases, 6 runs each, 10 s windows, three sets of parameters. The rules were fixed before
-the runs. No run named a cause that was not there. Script and raw output, with program versions: `results/`.
+and namespaces, mostly with 2 CPUs. 27 cases, 6 runs each, 10 s windows, three sets of parameters. The rules and the right
+answers were fixed before the runs. The Mac also did other work at the time. Script and raw output, with the program version:
+`results/`.
 
-These numbers were measured with an older program; the tests have not been repeated with the current rules.
+No run named a cause that was not there. But 3 of the 162 runs were wrong without showing a doubt: they named only the
+neighbour and left out the limit above the container. 6 more runs said "cannot tell" where a clear answer was expected.
+All 9 are in bold.
 
 | Case | Answer in 6 runs |
 |---|---|
 | No load; neighbour on other CPUs | no slowdown seen 10 of 12; **2 false alarms**: "cannot tell", the timed loop ran slower |
-| Busy neighbour (box with 2 busy loops / short jobs) | others on the host 12 of 12; in 3 a larger "not clear: its own threads" came first |
-| Busy neighbour, web mode | others 5 of 6, **1 "cannot tell"** |
+| Own limit, reached once for a moment | no slowdown seen 6 of 6 |
+| Busy neighbour (box with 2 busy loops / short jobs) | others on the host 10 of 12, in 1 after a larger "not clear: its own threads"; **2 "cannot tell"**: its own threads or others |
+| Busy neighbour, web mode | others 5 of 6, in 2 after a larger "not clear: its own threads"; **1 "cannot tell"**: its own threads or others |
+| Busy neighbour, box with a low CPU weight | others 6 of 6 |
 | Busy neighbour, only the probe in the box | cannot tell, only the probe ran, 6 of 6 |
-| Limit not reached, or groups inside; and a neighbour | others 9 of 12; **2 "no slowdown seen", 1 "cannot tell"**: the box had one CPU to itself |
+| Busy neighbour, the box sees the whole machine's cgroups | cannot tell, not known if the whole container was measured, 6 of 6 |
+| Limit not reached, or groups inside; and a neighbour | others 11 of 12; **1 "cannot tell"**: the average may hide a longer wait |
 | Own limit; short wide bursts on 4 CPUs; limit on a group inside | the right limit, 18 of 18 |
-| Own limit and neighbour (loops / wide bursts) | own limit 12 of 12; others as a cause 2, as a doubt 8, **not mentioned 2** |
+| Own limit and neighbour (loops / wide bursts) | own limit 12 of 12; others as a cause 3, only as a doubt 9; in 3 a larger "not clear: its own threads" came first |
+| One CPU: limit on one group inside, another group without a limit, and a neighbour | limit inside 6 of 6; others only as a doubt, 6 of 6 |
 | Limit above the container | limit above 6 of 6 |
-| Limit above and neighbour (0.5 or 0.3 cores / 0.2 cores) | limit above 10 of 12; **2 named only others**: the limit had paused it for under 0.1 s |
+| Limit above and neighbour (0.5 or 0.3 cores / 0.2 cores) | limit above 9 of 12; **3 named only others**: the limit had paused it for under 0.2 s |
 | Own threads only | cannot tell, own threads, 6 of 6 |
 | Many own threads and a small neighbour (two cases) | own threads as the larger, unclear part and others as the smaller cause, 12 of 12 |
-| Disk reads / memory limit too low / frozen for 3 s | disk 6 of 6 / memory 6 of 6 / "the probe did not run" for 3.1 s, 6 of 6 |
+| Disk reads | disk 6 of 6, each with a small doubt about a CPU wait of under 0.5 s |
+| Memory limit too low / frozen for 3 s | memory 6 of 6 / "the probe did not run" for 3.1 s, 6 of 6 |
 | Limit of 0.02 cores, only the probe | no cause, 6 of 6 |
 
 **Not tested:** any hosting platform, Docker (the `Dockerfile` was never built), the x86-64 program (it only compiles),
