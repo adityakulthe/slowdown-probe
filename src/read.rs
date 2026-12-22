@@ -129,7 +129,7 @@ impl Source {
 
     fn host(&self) -> Reading<BTreeMap<u32, CpuTime>> {
         let path = self.proc.join("stat");
-        if let Some(by) = self.mounted_over("/proc/stat") {
+        if let Some(by) = self.mounted_over("/proc/stat")? {
             return Err(Missing::Masked { path, by });
         }
         let allowed = self.allowed_cpus()?;
@@ -174,12 +174,12 @@ impl Source {
     }
 
     /// The file system type mounted exactly on `target`, for example `fuse.lxcfs`.
-    fn mounted_over(&self, target: &str) -> Option<String> {
-        let text = read(&self.proc.join("self/mountinfo")).ok()?;
-        text.lines().find_map(|line| {
+    fn mounted_over(&self, target: &str) -> Reading<Option<String>> {
+        let text = read(&self.proc.join("self/mountinfo"))?;
+        Ok(text.lines().find_map(|line| {
             let (mount, fs) = line.split_once(" - ")?;
             (mount.split(' ').nth(4)? == target).then(|| fs.split(' ').next().map(String::from))?
-        })
+        }))
     }
 
     fn find_cgroup(&self) -> Reading<Cgroup> {
@@ -302,7 +302,8 @@ fn cgroup_paths(text: &str) -> impl Iterator<Item = (&str, &str)> {
 ///
 /// In a container the mount normally starts at the container's own cgroup. The probe may run in a
 /// smaller one below it (systemd, LXC, a container in a container), which is not the container.
-/// When the whole machine's tree is mounted, only the probe's own cgroup can be named.
+/// When the whole machine's tree is mounted, only the probe's own cgroup can be named, and it is
+/// not known whether that is the whole container.
 fn top(
     mount: &Path,
     path: &str,
@@ -313,6 +314,7 @@ fn top(
     if has(mount) && !is_root(mount) {
         Ok(Some((mount.to_path_buf(), Scope::Container)))
     } else if path != "/" && !path.contains("..") && has(&own) {
+        holds_this_process(&own)?;
         Ok(Some((own, Scope::Part(path.to_string()))))
     } else if has(mount) {
         Err(Missing::RootCgroup)
@@ -321,8 +323,27 @@ fn top(
     }
 }
 
+/// Checks that the kernel lists this process in `dir`.
+///
+/// The path in `/proc/self/cgroup` is relative to the cgroup namespace, but the mount may show the
+/// machine's tree. The same path there can be a cgroup of somebody else.
+fn holds_this_process(dir: &Path) -> Reading<()> {
+    let path = dir.join("cgroup.procs");
+    // The kernel does not list processes in a threaded cgroup, only threads. The first thread of a
+    // process has the number of the process.
+    let list = read(&path).or_else(|e| read(&dir.join("cgroup.threads")).map_err(|_| e))?;
+    let own = std::process::id().to_string();
+    if list.lines().any(|id| id == own) {
+        Ok(())
+    } else {
+        Err(Missing::NoField { path, field: "entry for this process, so it is another cgroup" })
+    }
+}
+
+/// Mount and program names can hold any bytes, so text that is not UTF-8 is not an error.
 fn read(path: &Path) -> Reading<String> {
-    fs::read_to_string(path)
+    fs::read(path)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .map_err(|e| Missing::Unreadable { path: path.to_path_buf(), kind: e.kind() })
 }
 

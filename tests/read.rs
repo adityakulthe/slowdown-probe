@@ -121,11 +121,42 @@ fn follows_the_path_when_the_whole_tree_is_visible() {
         ("cg/box/one/cgroup.type", "domain\n"),
         ("cg/box/one/cpu.stat", V2_STAT),
     ]);
+    let own = format!("1\n{}\n", std::process::id());
+    files.push(("cg/box/one/cgroup.procs", &own));
     let t = Tree::new("nested", &files);
     let s = t.source().sample(Duration::ZERO);
     assert_eq!(s.used, Ok(Duration::from_millis(1_500)));
     assert_eq!(s.scope, Scope::Part("/box/one".into()));
     assert!(matches!(s.cpu_pressure, Err(Missing::Unreadable { .. })), "{:?}", s.cpu_pressure);
+}
+
+/// The host's tree is mounted, but `/proc/self/cgroup` is relative to the container's namespace.
+/// Then the same path on the host can be somebody else's cgroup.
+#[test]
+fn a_cgroup_that_does_not_hold_this_process_is_not_measured() {
+    let mut files = v2_files();
+    files.retain(|(p, _)| *p != "cg/cgroup.type" && *p != "proc/self/cgroup");
+    files.extend([
+        ("proc/self/cgroup", "0::/system.slice\n"),
+        ("cg/system.slice/cgroup.type", "domain\n"),
+        ("cg/system.slice/cpu.stat", V2_STAT),
+        ("cg/system.slice/io.pressure", PRESSURE),
+    ]);
+    // This process's number with one more digit: only a whole line counts.
+    let (own, others) =
+        (format!("{}\n", std::process::id()), format!("1{}\n0\n", std::process::id()));
+    let used = |name, more: &[(&'static str, &str)]| {
+        let t = Tree::new(name, &[&files[..], more].concat());
+        let s = t.source().sample(Duration::ZERO);
+        assert_eq!(s.used.is_ok(), s.io_pressure.is_ok());
+        s.used
+    };
+    let procs = "cg/system.slice/cgroup.procs";
+    assert!(matches!(used("others", &[(procs, &others)]), Err(Missing::NoField { .. })));
+    assert!(used("unknown", &[]).is_err(), "no list of processes: not known, so not used");
+    assert!(used("own", &[(procs, &own)]).is_ok());
+    // In a threaded cgroup the kernel refuses to list processes, but it lists threads.
+    assert!(used("threads", &[("cg/system.slice/cgroup.threads", &own)]).is_ok());
 }
 
 #[test]
@@ -171,6 +202,22 @@ fn a_replaced_proc_stat_is_not_trusted() {
     let t = Tree::new("lxcfs", &files);
     let host = t.source().sample(Duration::ZERO).host;
     assert!(matches!(&host, Err(Missing::Masked { by, .. }) if by == "fuse.lxcfs"), "{host:?}");
+}
+
+#[test]
+fn the_check_for_a_replaced_proc_stat_is_never_skipped() {
+    let t = Tree::new("latin1", &v2_files());
+    let info = t.path("proc/self/mountinfo");
+    let host = || t.source().sample(Duration::ZERO).host;
+    // A mount path that is not UTF-8. The kernel writes such bytes as they are.
+    let odd = b"8 1 0:9 / /srv/caf\xe9 rw - ext4 /dev/sda rw\n";
+    fs::write(&info, odd).unwrap();
+    assert!(host().is_ok(), "{:?}", host());
+    let lxcfs = b"9 1 0:50 /proc/stat /proc/stat rw - fuse.lxcfs lxcfs rw\n";
+    fs::write(&info, [&odd[..], lxcfs].concat()).unwrap();
+    assert!(matches!(host(), Err(Missing::Masked { .. })), "{:?}", host());
+    fs::remove_file(&info).unwrap();
+    assert!(matches!(host(), Err(Missing::Unreadable { .. })), "{:?}", host());
 }
 
 #[test]

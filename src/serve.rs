@@ -13,12 +13,15 @@ use crate::report;
 use crate::work::{measure, Work};
 
 const MAX_REQUEST: usize = 16 * 1024;
-/// Connections that have not sent a whole request yet. A new one pushes out the oldest.
+/// Connections that will not get a page: no whole request yet, or refused. A new one pushes out
+/// the oldest.
 const MAX_WAITING: usize = 16;
 /// All connections, also those that are being answered.
 const MAX_CONNECTIONS: usize = 64;
 /// For reading the whole request, and again for writing the answer.
 const CLIENT_TIME: Duration = Duration::from_secs(2);
+/// For all that a refused client still sends after its answer.
+const DRAIN_TIME: Duration = Duration::from_millis(500);
 
 /// Opens the port. `::` stands for every address, IPv6 and IPv4. Some hosts have IPv6 turned off;
 /// there it means every IPv4 address.
@@ -68,7 +71,7 @@ pub fn serve(listener: &TcpListener, source: Source, window: Duration) -> io::Re
     }
 }
 
-/// The open connections. `Some` holds one that has not sent its whole request yet.
+/// The open connections. `Some` holds one that a new connection may push out.
 #[derive(Clone, Default)]
 struct Clients(Arc<Mutex<BTreeMap<u64, Option<TcpStream>>>>);
 
@@ -101,8 +104,8 @@ impl Clients {
 }
 
 impl Place {
-    /// The whole request is here, so this connection is not pushed out any more.
-    fn request_is_complete(&self) {
+    /// A page will be sent, so this connection is not pushed out any more.
+    fn keep(&self) {
         let mut open = self.clients.0.lock().unwrap_or_else(PoisonError::into_inner);
         open.insert(self.id, None);
     }
@@ -120,11 +123,14 @@ fn answer(
     latest: impl Fn() -> Option<Report>,
 ) -> io::Result<()> {
     let request = read_request(stream)?;
-    place.request_is_complete();
     let request = request.as_deref();
     let mut words = request.unwrap_or_default().lines().next().unwrap_or_default().split(' ');
     let (method, target) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
     let path = target.split('?').next().unwrap_or_default();
+    let accepted = matches!((request, method), (Ok(_), "GET" | "HEAD"));
+    if accepted {
+        place.keep();
+    }
     let (status, body) = match (request, method, path) {
         (Err(refused), ..) => (*refused, format!("{refused}\n")),
         (_, "GET" | "HEAD", "/") => (
@@ -149,13 +155,29 @@ fn answer(
     if method != "HEAD" {
         stream.write_all(body.as_bytes())?;
     }
-    if request.is_err() {
+    if !accepted {
         // Closing with unread data can make the client lose the answer.
         stream.shutdown(Shutdown::Write)?;
-        stream.set_read_timeout(Some(CLIENT_TIME / 4))?;
-        io::copy(&mut stream.take(256 * 1024), &mut io::sink())?;
+        drain(stream)?;
     }
     Ok(())
+}
+
+/// Reads and drops what the client still sends. The time is for all of it, not for each read.
+fn drain(stream: &TcpStream) -> io::Result<()> {
+    let start = Instant::now();
+    let mut data = stream.take(256 * 1024);
+    let mut chunk = [0; 1024];
+    loop {
+        let left = DRAIN_TIME.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Ok(());
+        }
+        stream.set_read_timeout(Some(left))?;
+        if data.read(&mut chunk)? == 0 {
+            return Ok(());
+        }
+    }
 }
 
 /// Reads up to the empty line. The inner error is the status for a slow or oversized request.

@@ -2,6 +2,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -89,4 +90,76 @@ fn large_headers_are_served_or_refused_with_an_answer() {
     let with = |n: usize| format!("GET / HTTP/1.1\r\nCookie: {}\r\n\r\n", "x".repeat(n));
     assert!(ask(address, &with(8_000)).starts_with("HTTP/1.1 200 "));
     assert!(ask(address, &with(40_000)).starts_with("HTTP/1.1 431 "));
+}
+
+/// Sends one byte to every client each 100 ms, for as long as `run` takes.
+fn while_trickling<T>(clients: &[TcpStream], run: impl FnOnce() -> T) -> T {
+    let done = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                for mut client in clients {
+                    // The server may have closed it, which is what it should do.
+                    client.write_all(b"x").unwrap_or_default();
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+        // Also stops the other thread when `run` panics.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+        done.store(true, Ordering::Relaxed);
+        result.unwrap_or_else(|e| std::panic::resume_unwind(e))
+    })
+}
+
+#[test]
+fn refused_clients_that_keep_sending_do_not_lock_others_out() {
+    let large = format!("GET / HTTP/1.1\r\nCookie: {}", "x".repeat(17_000));
+    for start_of_request in [large.as_str(), "POST / HTTP/1.1\r\nContent-Length: 99999\r\n\r\n"] {
+        let address = start(Duration::from_secs(60));
+        let connect = |_| {
+            let mut client = TcpStream::connect(address).unwrap();
+            client.write_all(start_of_request.as_bytes()).unwrap_or_default();
+            client
+        };
+        let clients: Vec<_> = (0..80).map(connect).collect();
+        while_trickling(&clients, || {
+            for _ in 0..12 {
+                let started = Instant::now();
+                assert!(ask(address, "GET / HTTP/1.1\r\n\r\n").contains("200 OK"));
+                assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+                thread::sleep(Duration::from_millis(200));
+            }
+        });
+    }
+}
+
+#[test]
+fn a_refused_client_that_keeps_sending_is_dropped() {
+    let large = format!("GET / HTTP/1.1\r\nCookie: {}", "x".repeat(17_000));
+    let post = "POST / HTTP/1.1\r\nContent-Length: 99999\r\n\r\n";
+    for (request, status) in [(large.as_str(), "431"), ("GET /", "408"), (post, "405")] {
+        let mut client = TcpStream::connect(start(Duration::from_secs(60))).unwrap();
+        client.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{answer}");
+        // Writing fails once the server has closed its side completely.
+        let started = Instant::now();
+        while client.write_all(b"x").is_ok() {
+            assert!(started.elapsed() < Duration::from_secs(2), "{status}: still open");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+#[test]
+fn the_answer_to_a_request_with_a_body_is_not_lost() {
+    let address = start(Duration::from_secs(60));
+    let request =
+        format!("POST / HTTP/1.1\r\nContent-Length: 200000\r\n\r\n{}", "x".repeat(200_000));
+    for _ in 0..20 {
+        let answer = ask(address, &request);
+        assert!(answer.ends_with("Only GET works here.\n"), "{answer}");
+    }
 }

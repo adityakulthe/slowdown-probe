@@ -87,6 +87,7 @@ fn parse_window(text: &str) -> Result<Duration, String> {
         "ms" => Some(1),
         "s" => Some(1_000),
         "m" => Some(60_000),
+        "h" => Some(3_600_000),
         _ => None,
     };
     digits
@@ -176,6 +177,8 @@ mod tests {
         assert_eq!(args(&[]), once(10, false));
         assert_eq!(args(&["--window", "2m", "--json"]), once(120, true));
         assert_eq!(args(&["--window=1500ms"]).map(|_| ()), Ok(()));
+        // The longest time, as the help text writes it.
+        assert_eq!(args(&["--window", "1h"]), once(3_600, false));
         assert_eq!(args(&["--json", "--help"]), Ok(Command::Help));
     }
 
