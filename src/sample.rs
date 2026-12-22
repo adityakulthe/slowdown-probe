@@ -73,6 +73,12 @@ pub struct CpuTime {
     pub steal: Duration,
 }
 
+impl CpuTime {
+    pub(crate) fn total(&self) -> Duration {
+        self.busy + self.irq + self.idle + self.steal
+    }
+}
+
 /// A CPU limit: `quota` of CPU time in every `period`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limit {

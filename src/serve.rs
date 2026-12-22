@@ -13,14 +13,14 @@ use crate::report;
 use crate::work::{measure, Work};
 
 const MAX_REQUEST: usize = 16 * 1024;
-/// Connections that will not get a page: no whole request yet, or refused. A new one pushes out
-/// the oldest.
+/// Connections with no whole request yet, refused, or already answered. A new one pushes out the
+/// oldest.
 const MAX_WAITING: usize = 16;
 /// All connections, also those that are being answered.
 const MAX_CONNECTIONS: usize = 64;
 /// For reading the whole request, and again for writing the answer.
 const CLIENT_TIME: Duration = Duration::from_secs(2);
-/// For all that a refused client still sends after its answer.
+/// For all that a client still sends after its answer.
 const DRAIN_TIME: Duration = Duration::from_millis(500);
 
 /// Opens the port. `::` stands for every address, IPv6 and IPv4. Some hosts have IPv6 turned off;
@@ -88,18 +88,22 @@ impl Clients {
         if open.len() >= MAX_CONNECTIONS {
             return None;
         }
-        let waiting = open.values_mut().filter(|c| c.is_some());
-        let mut waiting: Vec<_> = waiting.collect();
-        if waiting.len() >= MAX_WAITING {
-            // Its thread then sees the end of the stream and stops.
-            if let Some(oldest) = waiting.first_mut().and_then(|c| c.take()) {
-                oldest.shutdown(Shutdown::Both).unwrap_or_default();
-            }
-        }
+        push_out_the_oldest(&mut open);
         let id = open.last_key_value().map_or(0, |(id, _)| id + 1);
         open.insert(id, Some(stream));
         drop(open);
         Some(Place { clients: self.clone(), id })
+    }
+}
+
+/// Makes room for one more connection that can be pushed out.
+fn push_out_the_oldest(open: &mut BTreeMap<u64, Option<TcpStream>>) {
+    let mut waiting: Vec<_> = open.values_mut().filter(|c| c.is_some()).collect();
+    if waiting.len() >= MAX_WAITING {
+        // Its thread then sees the end of the stream and stops.
+        if let Some(oldest) = waiting.first_mut().and_then(|c| c.take()) {
+            oldest.shutdown(Shutdown::Both).unwrap_or_default();
+        }
     }
 }
 
@@ -108,6 +112,15 @@ impl Place {
     fn keep(&self) {
         let mut open = self.clients.0.lock().unwrap_or_else(PoisonError::into_inner);
         open.insert(self.id, None);
+    }
+
+    /// The page is sent, so a new connection may push this one out again.
+    fn release(&self, stream: &TcpStream) -> io::Result<()> {
+        let stream = stream.try_clone()?;
+        let mut open = self.clients.0.lock().unwrap_or_else(PoisonError::into_inner);
+        push_out_the_oldest(&mut open);
+        open.insert(self.id, Some(stream));
+        Ok(())
     }
 }
 
@@ -155,12 +168,12 @@ fn answer(
     if method != "HEAD" {
         stream.write_all(body.as_bytes())?;
     }
-    if !accepted {
-        // Closing with unread data can make the client lose the answer.
-        stream.shutdown(Shutdown::Write)?;
-        drain(stream)?;
+    // Closing with unread data can make the client lose the answer.
+    stream.shutdown(Shutdown::Write)?;
+    if accepted {
+        place.release(stream)?;
     }
-    Ok(())
+    drain(stream)
 }
 
 /// Reads and drops what the client still sends. The time is for all of it, not for each read.

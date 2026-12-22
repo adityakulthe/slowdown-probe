@@ -95,7 +95,8 @@ impl Cause {
                  asked for. The cause can be other virtual machines or a cap on this one. The lost \
                  time is counted for the whole machine, as a sum over CPUs. The size here is an \
                  estimate: this container's part by its share of the CPU use, for each CPU that it \
-                 kept busy."
+                 kept busy. If two sizes are given, the higher one is for work on the CPU that lost \
+                 the most."
             }
         }
     }
@@ -115,6 +116,7 @@ impl Unclear {
             Self::OnlyPartMeasured => "only_part_measured",
             Self::OnlyProbeRan => "only_probe_ran",
             Self::IoWithoutDisk => "io_without_disk",
+            Self::StealOnOneCpu => "steal_on_one_cpu",
             Self::ProbeDidNotRun => "probe_did_not_run",
             Self::WorkRateLow => "work_rate_low",
             Self::LoopWaited => "loop_waited",
@@ -138,8 +140,9 @@ impl Unclear {
             Self::OnlyPartMeasured => "it is not known if the whole container was measured",
             Self::OnlyProbeRan => "nothing but this probe ran",
             Self::IoWithoutDisk => {
-                "work waited for I/O, but there was too little disk traffic to explain it"
+                "work waited for I/O: a slow disk, or idle threads that use io_uring"
             }
+            Self::StealOnOneCpu => "one CPU lost much time to steal, maybe while this ran there",
             Self::ProbeDidNotRun => "the probe itself did not run for a while",
             Self::LoopWaited => "the probe's own loop waited for a CPU",
             Self::WorkRateVaried => "the same work took much longer at some moments",
@@ -179,8 +182,9 @@ impl Unclear {
                  or outside the container."
             }
             Self::AveragedOverCpus => {
-                "The kernel gives the average wait over all CPUs that this container used. The \
-                 average is low, but one thread on one CPU may have waited up to this long."
+                "The kernel gives the average wait for CPU, disk or memory over all CPUs that this \
+                 container used. The average is low, but one thread on one CPU may have waited up \
+                 to this long."
             }
             Self::OnlyPartMeasured => {
                 "The machine's whole cgroup tree is visible here, so the probe cannot know whether \
@@ -194,13 +198,19 @@ impl Unclear {
                  about an application. Measure again while the application works."
             }
             Self::IoWithoutDisk => {
-                "The kernel counted this as waiting for I/O, but there were too few disk \
-                 operations to explain it, or they could not be counted. Threads that wait for new \
-                 requests with io_uring look like this too."
+                "The kernel counted this as waiting for I/O, but the counted disk operations do not \
+                 show that the disk was the reason. It can be a slow disk, I/O that is not counted \
+                 here, or threads that only wait for new requests with io_uring."
+            }
+            Self::StealOnOneCpu => {
+                "The hypervisor took much time from one CPU of this machine. For the average CPU \
+                 it was little. Work of this container that ran on that CPU may have lost up to \
+                 this long, but it is not known if it ran there."
             }
             Self::ProbeDidNotRun => {
                 "For this long the probe neither ran, slept nor waited for a CPU. The container \
-                 may have been frozen, or the machine suspended."
+                 may have been frozen, or the machine suspended. If two sizes are given, a CPU \
+                 limit above the container may explain the difference."
             }
             Self::LoopWaited => {
                 "The probe's own small work loop had to wait for a CPU. Work outside this container \
@@ -272,6 +282,29 @@ fn notes(r: &Report) -> Vec<String> {
             ));
         }
     }
+    // When only the probe ran, a pause was not judged.
+    let sized = |cause| {
+        n.only_the_probe_ran()
+            || r.causes.iter().any(|f| f.what == cause)
+            || r.unclear.iter().any(|f| f.what == Unclear::LimitNotSized)
+    };
+    let shown = |paused: &Duration| *paused >= Duration::from_millis(5);
+    let above = n.throttled_above.as_ref().ok().filter(|_| n.scope == Scope::Container);
+    if let Some(paused) = above.filter(|p| shown(p) && !sized(Cause::CpuLimitAbove)) {
+        notes.push(format!(
+            "A CPU limit above this container paused it for {} s (sum over CPUs), too briefly to \
+             matter in this window.",
+            seconds(*paused)
+        ));
+    }
+    let inside = n.inside.as_ref().ok().map(|p| p.sum);
+    if let Some(paused) = inside.filter(|p| shown(p) && !sized(Cause::LimitInside)) {
+        notes.push(format!(
+            "A CPU limit inside this container paused a part of it for {} s (sum over CPUs), too \
+             briefly to matter in this window.",
+            seconds(paused)
+        ));
+    }
     if let Ok(host) = &n.host {
         if !host.steal_ever_reported {
             notes.push(
@@ -282,6 +315,7 @@ fn notes(r: &Report) -> Vec<String> {
             );
         } else if !host.steal.is_zero()
             && !r.causes.iter().any(|f| f.what == Cause::HypervisorSteal)
+            && !r.unclear.iter().any(|f| f.what == Unclear::StealOnOneCpu)
         {
             notes.push(
                 "Steal was reported for this machine, but this container's part of it is too \
@@ -435,7 +469,7 @@ fn loop_rows(n: &Numbers) -> Vec<Row> {
         (
             "loop_gap_seconds",
             "Probe loop: not running for no known reason",
-            field(&n.probe_gap, |d| Value::Seconds(*d)),
+            field(&n.probe_gap, |gap| Value::Seconds(gap.at_least)),
         ),
         ("loop_unit_best_seconds", "Probe loop: best time for one unit", unit(|u| u.best)),
         ("loop_unit_p90_seconds", "Probe loop: 90th percentile", unit(|u| u.p90)),

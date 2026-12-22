@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::sample::{
-    Limit, Loop, Missing, Pressure, Reading, Sample, Scope, Throttle, UnitTime, Weight,
+    CpuTime, Limit, Loop, Missing, Pressure, Reading, Sample, Scope, Throttle, UnitTime, Weight,
 };
 
 /// A cause the numbers support.
@@ -44,8 +44,10 @@ pub enum Unclear {
     OnlyPartMeasured,
     /// Nothing but the probe ran, so there was no work that could have been slowed.
     OnlyProbeRan,
-    /// Tasks waited for I/O, but hardly any disk operation was counted.
+    /// Tasks waited for I/O, but the counted disk operations do not show that it was the disk.
     IoWithoutDisk,
+    /// One CPU lost much more to steal than the average, and this container may have been there.
+    StealOnOneCpu,
     /// The probe did not run for a while, for example because the container was frozen.
     ProbeDidNotRun,
     /// The probe's own loop waited although the container's pressure is low or unknown.
@@ -76,14 +78,14 @@ pub struct Finding<T> {
 #[non_exhaustive]
 pub enum Verdict {
     CauseFound,
-    /// A cause was found, but a larger wait has no proven cause.
+    /// A cause was found, but a wait of the same size or larger has no proven cause.
     PartlyExplained,
     NoSlowdownSeen,
     CannotTell,
 }
 
 /// Host CPU time over the window, only on the CPUs this container may use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostDelta {
     pub busy: Duration,
     pub irq: Duration,
@@ -92,6 +94,8 @@ pub struct HostDelta {
     /// The steal counter has been above zero at some time since boot.
     pub steal_ever_reported: bool,
     pub cpus: u32,
+    /// The same times for each CPU.
+    pub each: Vec<CpuTime>,
 }
 
 impl HostDelta {
@@ -125,7 +129,7 @@ pub struct Numbers {
     /// The probe's fixed-work loop.
     pub probe_loop: Reading<Loop>,
     /// Time the probe did not run although it neither slept nor queued.
-    pub probe_gap: Reading<Duration>,
+    pub probe_gap: Reading<Range>,
 }
 
 /// Pauses by CPU limits.
@@ -171,8 +175,10 @@ const OTHERS_SHARE: f64 = 0.20;
 const HOST_IDLE_MAX: f64 = 0.50;
 /// ... or for one that is only long compared with the little work the container did.
 const HOST_IDLE_MAX_SMALL: f64 = 0.20;
-/// Above this idle share, others are not even suspected of adding to the pauses of a limit.
+/// Above this idle share, others are not even suspected of adding to the pauses of a limit ...
 const ROOM_FOR_ALL: f64 = 0.70;
+/// ... except on single CPUs that were idle for less than this share.
+const ROOM_ON_A_CPU: f64 = 0.30;
 /// The application did nothing when it used less than this share of the window.
 const APP_IDLE: f64 = 0.002;
 /// The 90th percentile of the loop's work unit over its best time.
@@ -190,6 +196,8 @@ const FAST_DISK: Duration = Duration::from_micros(100);
 const BUSY_DISK: Duration = Duration::from_millis(20);
 /// A disk that takes longer than this for each operation is not believed.
 const SLOWEST_DISK: Duration = Duration::from_millis(200);
+/// A thread that waited for less than this share of the window was not just idle.
+const IDLE_THREAD: f64 = 0.75;
 /// The longest period that the kernel accepts for a CPU limit.
 const LONGEST_PERIOD: Duration = Duration::from_secs(1);
 
@@ -228,7 +236,7 @@ pub fn classify(before: &Sample, after: &Sample) -> Report {
     causes.sort_by_key(|f| std::cmp::Reverse(f.size.at_most));
     unclear.sort_by_key(|f| std::cmp::Reverse(f.size.at_most));
     let verdict = match (causes.first(), unclear.first()) {
-        (Some(c), Some(u)) if u.size.at_most > c.size.at_most => Verdict::PartlyExplained,
+        (Some(c), Some(u)) if u.size.at_most >= c.size.at_most => Verdict::PartlyExplained,
         (Some(_), _) => Verdict::CauseFound,
         (None, Some(_)) => Verdict::CannotTell,
         (None, None) => Verdict::NoSlowdownSeen,
@@ -356,48 +364,67 @@ impl Found<'_> {
 
     fn disk_memory_steal(&mut self) {
         let n = self.n;
+        let mut low = Vec::new();
         if let Ok(p) = &n.io_pressure {
             let operations = n.disk_operations.as_ref().map_or(0, |o| *o);
             let operations = u32::try_from(operations).unwrap_or(u32::MAX);
             if n.matters(p.some) && BUSY_DISK.saturating_mul(operations) >= p.some {
                 let at_least = p.some.min(FAST_DISK.saturating_mul(operations));
                 self.cause(Cause::DiskWait, Range { at_least, at_most: p.some });
+                // An idle thread that uses `io_uring` waits nearly all the time.
+                let long = |wait| share(wait, n.window) >= WINDOW_SHARE;
+                let nearly_always = share(n.longest_wait_in(p.some), n.window) >= IDLE_THREAD;
+                if nearly_always && long(p.some) && !long(at_least) {
+                    self.doubt(Unclear::IoWithoutDisk, up_to(p.some));
+                }
             } else if n.matters(p.some) {
                 self.doubt(Unclear::IoWithoutDisk, up_to(p.some));
             } else if SLOWEST_DISK.saturating_mul(operations) >= p.some {
-                self.averaged(p.some);
+                low.push(p.some);
             }
         }
         if let Ok(p) = &n.memory_pressure {
             if n.matters(p.some) {
                 self.cause(Cause::MemoryWait, Range { at_least: p.some, at_most: p.some });
             } else {
-                self.averaged(p.some);
+                low.push(p.some);
             }
         }
-        if let Some(ours) = n.our_part_of_the_steal() {
-            self.cause(Cause::HypervisorSteal, Range { at_least: ours, at_most: ours });
+        match n.our_part_of_the_steal() {
+            Some((true, size)) => self.cause(Cause::HypervisorSteal, size),
+            Some((false, size)) => self.doubt(Unclear::StealOnOneCpu, up_to(size.at_most)),
+            None => {}
+        }
+        for average in low {
+            self.averaged(average);
         }
     }
 
-    /// A low average of a wait for I/O or memory, when nothing else was found.
+    /// A low average of a wait for I/O or memory. It is only worth a doubt when it may hide more
+    /// than all that was found.
     fn averaged(&mut self, average: Duration) {
         let n = self.n;
-        let on_one_cpu = n.if_on_one_cpu(average, n.window);
-        if self.causes.is_empty()
-            && self.unclear.is_empty()
+        let on_one_cpu = n.if_on_one_cpu(average, n.longest_wait_in(average));
+        let causes = self.causes.iter().map(|f| f.size.at_most);
+        let found = causes.chain(self.unclear.iter().map(|f| f.size.at_most)).max();
+        if share(on_one_cpu, n.window) >= WINDOW_SHARE
+            && found.is_none_or(|found| on_one_cpu > found)
             && n.hidden_wait_matters(average, on_one_cpu, n.cpus_in_use())
         {
+            self.unclear.retain(|f| f.what != Unclear::AveragedOverCpus);
             self.doubt(Unclear::AveragedOverCpus, up_to(on_one_cpu));
         }
     }
 
     fn probe(&mut self, cpu_explained: bool) {
         let n = self.n;
-        if let Some(gap) =
-            n.probe_gap.as_ref().ok().filter(|g| share(**g, n.window) >= WINDOW_SHARE)
-        {
-            self.doubt(Unclear::ProbeDidNotRun, Range { at_least: *gap, at_most: *gap });
+        if let Ok(gap) = &n.probe_gap {
+            // A limit above can explain about as much as the container waited for a CPU.
+            let waited = n.cpu_pressure.as_ref().map_or(n.window, |p| p.full.unwrap_or(p.some));
+            let paused = n.throttled_above.clone().unwrap_or_default().min(waited);
+            if share(gap.at_most.saturating_sub(paused), n.window) >= WINDOW_SHARE {
+                self.doubt(Unclear::ProbeDidNotRun, *gap);
+            }
         }
         if n.loop_waited() && !cpu_explained {
             self.doubt(Unclear::LoopWaited, up_to(n.loop_waiting()));
@@ -489,12 +516,15 @@ impl Numbers {
 
     /// How much of a wait others may have caused although a limit paused the container as well.
     fn maybe_by_others(&self, wait: Duration) -> Duration {
-        let idle = self.host.as_ref().map_or(0.0, |h| share(h.idle, h.total()));
-        // A limit that is not visible leaves the CPUs idle too, so there idle time proves nothing.
-        if idle >= ROOM_FOR_ALL && self.throttled_above.is_ok() {
-            return Duration::ZERO;
+        let mut others = self.others.clone().unwrap_or(self.window);
+        if let Some(h) =
+            self.host.as_ref().ok().filter(|h| share(h.idle, h.total()) >= ROOM_FOR_ALL)
+        {
+            // The work may be tied to one CPU, so the idle time of the others does not help it.
+            let full = h.each.iter().filter(|c| share(c.idle, c.total()) < ROOM_ON_A_CPU);
+            others = others.min(full.map(|c| c.busy).sum());
         }
-        self.without_our_limits(wait).min(self.others.clone().unwrap_or(self.window))
+        self.without_our_limits(wait).min(others)
     }
 
     /// The time of some pauses on the clock. `wait` is the pressure that contains them.
@@ -551,6 +581,20 @@ impl Numbers {
         average.saturating_mul(cpus).min(at_most)
     }
 
+    /// The longest wait on one CPU that fits this average. The kernel weighs each CPU by the time
+    /// it was not idle, and a CPU with waiting work is not idle. So with `rest` as all other time
+    /// that counts, `average >= wait * wait / (wait + rest)`.
+    fn longest_wait_in(&self, average: Duration) -> Duration {
+        let cpu = self.cpu_pressure.as_ref().map_or(Duration::ZERO, |p| p.full.unwrap_or(p.some));
+        let io = self.io_pressure.as_ref().map_or(Duration::ZERO, |p| p.some);
+        let memory = self.memory_pressure.as_ref().map_or(Duration::ZERO, |p| p.some);
+        let others = ((cpu + io + memory) * self.cpus_in_use()).saturating_sub(average);
+        let rest = (self.used.clone().unwrap_or(self.window) + others).as_secs_f64();
+        let average = average.as_secs_f64();
+        let longest = average.midpoint((average * average + 4.0 * average * rest).sqrt());
+        Duration::try_from_secs_f64(longest).unwrap_or(self.window).min(self.window)
+    }
+
     /// `busy` is the number of CPUs that the average was taken over.
     fn hidden_wait_matters(&self, average: Duration, on_one_cpu: Duration, busy: u32) -> bool {
         (busy > 1 && share((average * busy).min(on_one_cpu), self.window) >= WINDOW_SHARE)
@@ -582,9 +626,11 @@ impl Numbers {
             .then(|| Range { at_least: (not_ours + ours).min(on_one_cpu), at_most: on_one_cpu })
     }
 
-    /// Steal is counted for the whole machine and summed over CPUs. This is the container's part by
-    /// its share of work, on the clock: spread over the CPUs that it kept busy.
-    fn our_part_of_the_steal(&self) -> Option<Duration> {
+    /// Steal is counted for the whole machine and summed over CPUs. The low end is the container's
+    /// part by its share of work, on the clock: spread over the CPUs that it kept busy. The high
+    /// end is for work on the one CPU that lost the most. It is only a doubt (`false`) when the
+    /// container need not have run there.
+    fn our_part_of_the_steal(&self) -> Option<(bool, Range)> {
         let host = self.host.as_ref().ok()?;
         let running = host.busy + host.irq;
         let used = self.app_used()?;
@@ -592,9 +638,19 @@ impl Numbers {
         let ours = ours.div_f64(share(used + ours, self.window).max(1.0)).min(self.window);
         let of_running = share(host.steal, running + host.steal);
         let of_window = share(ours, self.window);
-        ((of_window >= WINDOW_SHARE && of_running >= WINDOW_SHARE)
-            || (of_window >= DEMAND_FLOOR && of_running >= DEMAND_SHARE))
-            .then_some(ours)
+        let average_matters = (of_window >= WINDOW_SHARE && of_running >= WINDOW_SHARE)
+            || (of_window >= DEMAND_FLOOR && of_running >= DEMAND_SHARE);
+
+        // What this container lost on one CPU if it did `work` there.
+        let lost = |c: &CpuTime, work| c.steal.mul_f64(share(work, c.busy + c.irq).min(1.0));
+        let most = host.each.iter().map(|c| lost(c, used)).max().unwrap_or_default();
+        // The other CPUs cannot have done more of its work than they ran in total.
+        let elsewhere = |c: &CpuTime| running.saturating_sub(c.busy + c.irq);
+        let certain = host.each.iter().map(|c| lost(c, used.saturating_sub(elsewhere(c)))).max();
+        let long = |lost| share(lost, self.window) >= WINDOW_SHARE;
+        let is_a_cause = average_matters || certain.is_some_and(long);
+        let size = Range { at_least: ours, at_most: most.min(self.window).max(ours) };
+        (is_a_cause || long(most)).then_some((is_a_cause, size))
     }
 
     fn unit(&self) -> Option<UnitTime> {
@@ -758,7 +814,8 @@ fn outside_wait(n: &Numbers) -> Reading<Range> {
     })
 }
 
-fn probe_gap(n: &Numbers) -> Reading<Duration> {
+/// Time that the probe did not run. The low end leaves out what a limit above may have paused it.
+fn probe_gap(n: &Numbers) -> Reading<Range> {
     let l = n.probe_loop.as_ref().map_err(Clone::clone)?;
     // The time above is a sum over CPUs. The probe cannot have been paused for longer than this.
     let above = n.throttled_above.clone().unwrap_or_default();
@@ -767,9 +824,9 @@ fn probe_gap(n: &Numbers) -> Reading<Duration> {
         _ => above,
     };
     let known = n.known_pauses().unwrap_or_default().clock
-        + above
         + n.host.as_ref().map_or(Duration::ZERO, |h| h.steal / h.cpus.max(1));
-    Ok(n.window.saturating_sub(l.slept + l.on_cpu + l.waiting + known))
+    let at_most = n.window.saturating_sub(l.slept + l.on_cpu + l.waiting + known);
+    Ok(Range { at_least: at_most.saturating_sub(above), at_most })
 }
 
 pub(crate) fn no_full_line() -> Missing {
@@ -812,13 +869,21 @@ fn host(
         steal: Duration::ZERO,
         steal_ever_reported: a.values().any(|c| !c.steal.is_zero()),
         cpus: 0,
+        each: Vec::new(),
     };
     for (b, a) in b.values().zip(a.values()) {
-        sum.busy += since(b.busy, a.busy, NAME)?;
-        sum.irq += since(b.irq, a.irq, NAME)?;
-        sum.idle += since(b.idle, a.idle, NAME)?;
-        sum.steal += since(b.steal, a.steal, NAME)?;
+        let cpu = CpuTime {
+            busy: since(b.busy, a.busy, NAME)?,
+            irq: since(b.irq, a.irq, NAME)?,
+            idle: since(b.idle, a.idle, NAME)?,
+            steal: since(b.steal, a.steal, NAME)?,
+        };
+        sum.busy += cpu.busy;
+        sum.irq += cpu.irq;
+        sum.idle += cpu.idle;
+        sum.steal += cpu.steal;
         sum.cpus += 1;
+        sum.each.push(cpu);
     }
     if !(0.8..=1.2).contains(&share(sum.total(), window * sum.cpus)) {
         return Err(Missing::Implausible("/proc/stat does not add up to the window's length"));

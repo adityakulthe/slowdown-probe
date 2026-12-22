@@ -22,15 +22,16 @@ Example from a test below, with a limit above the container and a busy neighbour
 | Others on the host? | `cpu.pressure`: work waited and none of the container's work ran on that CPU, minus limit pauses; checked against `/proc/stat` | Who they are. It can be the host's own work. |
 | Own CPU limit, or a limit on a group inside? | `cpu.stat` | - |
 | A limit above the container? | `cpu.stat.local` (Linux 6.6 or newer) | On older kernels it cannot be told from a neighbour. A wait is then "cannot tell", even a short one if it may hide a long wait on one CPU. |
-| Disk? | `io.pressure`, and disk traffic in `io.stat` | Why the disk was slow. Threads that wait for new requests with io_uring look like I/O wait too. With too little disk traffic to explain the wait (20 ms or more for each operation), the answer is "cannot tell". |
+| Disk? | `io.pressure`, and disk traffic in `io.stat` | Why the disk was slow. Threads that wait for new requests with io_uring look like I/O wait too. With 20 ms or more for each operation the answer is "cannot tell": a slow disk, or such threads. If something waited nearly all the time with more than 2 ms for each operation, the disk is named together with this doubt. |
 | Memory? | `memory.pressure` | Which limit was too low |
-| Steal? | `/proc/stat` | A 0 can mean "none" or "not reported". It is never used as proof. The kernel counts steal for the whole machine, so the container's part is an estimate. |
+| Steal? | `/proc/stat` | A 0 can mean "none" or "not reported". It is never used as proof. The kernel counts steal for the whole machine, so the container's part is an estimate, from the average over all CPUs to the worst single CPU. |
 
 - It needs cgroup v2 and pressure files. Some systems switch those off (`psi=1` on the kernel command line switches them on). With cgroup v1 it can see little more than the container's own limit.
 - "Others on the host" does not mean that you got less than your share. The CPU weight, also shown, sets the share.
-- Pressure for CPU, disk and memory is an average over CPUs. On many CPUs a long wait on one of them can look small; it then says so.
+- Pressure for CPU, disk and memory is an average over CPUs. On many CPUs a long wait on one of them can look small. It says so when the hidden wait could be long enough to matter; a shorter one is only visible in the numbers.
 - A size is often a range, because the numbers only set limits to it. For example, the probe's own wait may overlap with your app's.
-- One short pause by a limit is shown in the numbers, but not named as the cause.
+- One short pause by a limit is shown in the numbers. It is named as the cause only if it was long compared with the work that was done.
+- Work can be tied to one CPU. If another program filled a CPU, it says that others may have added to a limit's pauses, even if your app did not run there.
 - When the container's own threads wait for each other, it says so and does not count that as a neighbour.
 - If it sees the machine's whole cgroup tree (a privileged Kubernetes pod, or Docker with `--cgroupns=host`), it cannot know whether its own cgroup is the whole container. It then names that cgroup and does not blame others.
 - If the probe itself was stopped for a while (a frozen container), it says so. A pause of the whole machine may stay invisible.
@@ -54,6 +55,8 @@ One virtual machine on a Mac: Linux 7.3.9 arm64, 4 virtual CPUs, `psi=1`. The co
 and namespaces, mostly with 2 CPUs. 27 cases, 6 runs each, 10 s windows, three sets of parameters. The rules and the right
 answers were fixed before the runs. The Mac also did other work at the time. Script and raw output, with the program version:
 `results/`.
+
+These runs measured the program at commit 779525e; its rules have changed since, and the runs were not repeated.
 
 No run named a cause that was not there. But 3 of the 162 runs were wrong without showing a doubt: they named only the
 neighbour and left out the limit above the container. 6 more runs said "cannot tell" where a clear answer was expected.

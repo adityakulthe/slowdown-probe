@@ -997,3 +997,184 @@ fn the_containers_own_threads_are_only_ruled_out_when_that_was_checked() {
     assert!(unclear(&r).contains(&Unclear::LoopWaited), "{r:?}");
     assert!(!text(&r).contains("own threads do not explain"), "{}", text(&r));
 }
+
+// The third review: what single CPUs show, sizes that were too exact, and doubts beside a cause.
+
+/// The report of a window whose CPUs were not used evenly. `on_cpus` holds the busy time and the
+/// steal of the first CPUs in milliseconds. The others only did the rest of `others`, evenly.
+fn uneven(w: Window, on_cpus: &[(u64, u64)]) -> Report {
+    let (before, mut after) = w.samples();
+    let first = u32::try_from(on_cpus.len()).unwrap();
+    let rest = (w.used + w.others).saturating_sub(on_cpus.iter().map(|c| c.0).sum());
+    let start = before.host.clone().unwrap();
+    for (i, (id, cpu)) in after.host.as_mut().unwrap().iter_mut().enumerate() {
+        let (busy, steal) = on_cpus
+            .get(i)
+            .map_or_else(|| (ms(rest) / (w.cpus - first).max(1), ms(0)), |c| (ms(c.0), ms(c.1)));
+        cpu.busy = start[id].busy + busy;
+        cpu.steal = start[id].steal + steal;
+        cpu.idle = start[id].idle + ms(10_000).saturating_sub(busy + steal);
+    }
+    classify(&before, &after)
+}
+
+#[test]
+fn a_neighbour_on_one_full_cpu_is_not_hidden_by_idle_time_on_the_others() {
+    // A helper with a limit on the first CPU. The app and a neighbour share the second one.
+    for cpus in [4, 8, 16, 64] {
+        let w = Window {
+            cpus,
+            used: 7_100,
+            others: 5_100,
+            throttled_inside: 8_000,
+            cpu_some: 6_400,
+            cpu_full: Some(6_400),
+            ..QUIET
+        };
+        let r = uneven(w, &[(2_000, 0), (10_000, 0)]);
+        assert_eq!(causes(&r), [Cause::LimitInside], "{cpus}: {r:?}");
+        assert!(doubt(&r, Unclear::MixedWithLimit) >= 5_000, "{cpus}: {r:?}");
+        let old = Window { cpu_full: None, throttled_any_level: None, ..w };
+        let r = uneven(old, &[(2_000, 0), (10_000, 0)]);
+        assert!(doubt(&r, Unclear::WaitNotSplit) >= 5_000, "{cpus}: {r:?}");
+    }
+}
+
+#[test]
+fn work_on_other_cpus_does_not_blur_a_clear_limit() {
+    let kernels = [(Some(5_000), Some(5_000)), (None, Some(5_000)), (None, None)];
+    for (throttled_any_level, cpu_full) in kernels {
+        let limited = Window { throttled_any_level, cpu_full, ..LIMITED };
+        for cpus in [2, 4, 16, 64] {
+            let r = Window { cpus, others: 1_000, ..limited }.report();
+            assert_eq!(causes(&r), [Cause::OwnCpuLimit], "{cpus}: {r:?}");
+            assert_eq!(unclear(&r), [], "{cpus}: {r:?}");
+        }
+    }
+}
+
+#[test]
+fn a_disk_wait_that_the_operations_hardly_support_is_not_a_plain_cause() {
+    for disk_operations in [500, 1_000, 2_000] {
+        let r = Window { io_some: 9_900, disk_operations, ..QUIET }.report();
+        assert_eq!(r.verdict, Verdict::PartlyExplained, "{disk_operations}: {r:?}");
+        assert_eq!(doubt(&r, Unclear::IoWithoutDisk), 9_900, "{r:?}");
+    }
+    // Enough operations: the disk is the answer.
+    let r = Window { io_some: 9_000, disk_operations: 9_000, ..QUIET }.report();
+    assert_eq!((causes(&r), unclear(&r)), (vec![Cause::DiskWait], vec![]), "{r:?}");
+}
+
+#[test]
+fn a_very_slow_disk_is_not_told_that_it_did_too_little() {
+    for (io_some, disk_operations) in [(3_000, 100), (2_100, 100), (9_630, 480)] {
+        let r = Window { io_some, disk_operations, ..QUIET }.report();
+        assert_eq!(unclear(&r), [Unclear::IoWithoutDisk], "{r:?}");
+        let text = text(&r);
+        assert!(text.contains("a slow disk") && text.contains("io_uring"), "{text}");
+        assert!(!text.contains("too little disk traffic"), "{text}");
+    }
+}
+
+#[test]
+fn steal_on_one_cpu_is_a_range() {
+    // The container kept every CPU busy, so it also lost what the first CPU lost.
+    for cpus in [8_u32, 16, 64] {
+        let used = u64::from(cpus) * 10_000 - 5_300;
+        let w = Window { cpus, used, others: 300, steal_before: 10, ..QUIET };
+        let mut on_cpus = vec![(10_000, 0); cpus as usize];
+        on_cpus[0] = (5_000, 5_000);
+        let r = uneven(w, &on_cpus);
+        let (low, high) = cause(&r, Cause::HypervisorSteal);
+        assert!(low <= 630 && (4_600..=5_000).contains(&high), "{cpus}: {r:?}");
+    }
+    // One busy thread, which may have been on that CPU or not. The others kept all CPUs in use.
+    let w = Window { cpus: 16, used: 5_200, others: 95_000, steal_before: 10, ..QUIET };
+    let r = uneven(w, &[(5_000, 5_000)]);
+    assert_eq!((causes(&r), unclear(&r)), (vec![], vec![Unclear::StealOnOneCpu]), "{r:?}");
+    assert!((4_900..=5_000).contains(&doubt(&r, Unclear::StealOnOneCpu)), "{r:?}");
+    assert!(!text(&r).contains("too small to matter"), "{}", text(&r));
+    // It can have lost no more than its own work there allows.
+    let r = uneven(Window { used: 300, ..w }, &[(5_000, 5_000)]);
+    assert_eq!(r.verdict, Verdict::NoSlowdownSeen, "{r:?}");
+}
+
+#[test]
+fn a_hidden_memory_or_disk_wait_is_named_beside_a_cause() {
+    for cpus in [16, 64] {
+        let used = u64::from(cpus) * 10_000 - 1_000;
+        let w = Window { cpus, used, memory_some: 5_000 / u64::from(cpus), ..QUIET };
+        let disk = Window { io_some: 620, disk_operations: 7_000, ..w }.report();
+        assert_eq!(causes(&disk), [Cause::DiskWait], "{disk:?}");
+        let queue = Window { cpu_some: 600, cpu_full: Some(8), ..w }.report();
+        let throttled = 600 * u64::from(cpus);
+        let limit = Window { throttled, paused_periods: 100, cpu_some: 600, ..w };
+        let limit = Window { throttled_any_level: Some(throttled), ..limit };
+        let limit = Window { cpu_full: Some(600), ..limit }.report();
+        assert_eq!(causes(&limit), [Cause::OwnCpuLimit], "{limit:?}");
+        for r in [disk, queue, limit] {
+            assert!(doubt(&r, Unclear::AveragedOverCpus) >= 4_900, "{cpus}: {r:?}");
+            assert!(text(&r).contains("memory"), "{}", text(&r));
+        }
+        let r = Window { io_some: 5_000 / u64::from(cpus), disk_operations: 400, ..w };
+        let r = r.report();
+        assert_eq!(unclear(&r), [Unclear::AveragedOverCpus], "one doubt for both: {r:?}");
+    }
+    // Hardly any wait does not blur a clear answer.
+    let r = Window { cpus: 16, memory_some: 5, io_some: 5, disk_operations: 9, ..LIMITED };
+    let r = r.report();
+    assert_eq!((causes(&r), unclear(&r)), (vec![Cause::OwnCpuLimit], vec![]), "{r:?}");
+}
+
+#[test]
+fn a_short_stall_of_a_quiet_container_stays_small() {
+    // The average is weighted by how busy each CPU was, so a long wait would have shown.
+    for cpus in [2, 8, 64] {
+        for (used, wait) in [(450, 60), (250, 5), (1_200, 60)] {
+            let r = Window { cpus, used, memory_some: wait, ..QUIET }.report();
+            assert_eq!(r.verdict, Verdict::NoSlowdownSeen, "{cpus}: {r:?}");
+            let r = Window { cpus, used, io_some: wait, disk_operations: 50, ..QUIET }.report();
+            assert_eq!(r.verdict, Verdict::NoSlowdownSeen, "{cpus}: {r:?}");
+        }
+    }
+}
+
+#[test]
+fn a_freeze_stays_visible_however_busy_the_container_was() {
+    // Frozen for 4 s. A limit above paused each of 16 CPUs for 0.4 s, which adds up to 6.4 s.
+    for used in [5_000, 30_000, 60_000, 89_000] {
+        let w = Window {
+            cpus: 16,
+            used,
+            throttled_any_level: Some(6_400),
+            cpu_some: 400,
+            cpu_full: Some(400),
+            loop_slept: 5_700,
+            loop_wait: 100,
+            ..QUIET
+        };
+        assert_eq!(doubt(&w.report(), Unclear::ProbeDidNotRun), 4_000, "{:?}", w.report());
+        // Without a freeze there is nothing to say about it.
+        let r = Window { loop_slept: 9_700, ..w }.report();
+        assert!(!unclear(&r).contains(&Unclear::ProbeDidNotRun), "{r:?}");
+        // A pause that the kernel did not count as waiting is not a freeze.
+        let r = Window { loop_slept: 9_350, ..w }.report();
+        assert!(!unclear(&r).contains(&Unclear::ProbeDidNotRun), "{r:?}");
+    }
+}
+
+#[test]
+fn a_short_pause_by_another_limit_is_mentioned() {
+    let above = Window { throttled_any_level: Some(90), ..NEIGHBOUR }.report();
+    assert_eq!(causes(&above), [Cause::OthersOnHost], "{above:?}");
+    let says = |r: &Report, what: &str| text(r).contains(what);
+    assert!(says(&above, "limit above this container paused it for 0.09 s"), "{}", text(&above));
+    let inside = Window { throttled_inside: 90, ..NEIGHBOUR }.report();
+    assert!(says(&inside, "limit inside this container paused a part of it for 0.09 s"));
+    assert!(!says(&NEIGHBOUR.report(), "too briefly"));
+    // Named as the cause, so there is no need for the note.
+    let r = Window { throttled_any_level: Some(5_000), ..LIMITED };
+    let r = Window { throttled: 0, paused_periods: 0, ..r }.report();
+    assert_eq!(causes(&r), [Cause::CpuLimitAbove], "{r:?}");
+    assert!(!says(&r, "too briefly"), "{}", text(&r));
+}

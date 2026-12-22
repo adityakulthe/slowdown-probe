@@ -163,3 +163,36 @@ fn the_answer_to_a_request_with_a_body_is_not_lost() {
         assert!(answer.ends_with("Only GET works here.\n"), "{answer}");
     }
 }
+
+#[test]
+fn the_page_is_complete_when_the_request_has_a_body() {
+    let address = start(Duration::from_secs(60));
+    let with_body =
+        |n: usize| format!("GET / HTTP/1.1\r\nContent-Length: {n}\r\n\r\n{}", "x".repeat(n));
+    let pipelined = "GET / HTTP/1.1\r\nHost: x\r\n\r\n".repeat(100);
+    for request in [with_body(2_000), with_body(200_000), pipelined] {
+        for _ in 0..20 {
+            let page = ask(address, &request);
+            assert!(page.ends_with("Measuring the first window.\n"), "{page}");
+        }
+    }
+}
+
+#[test]
+fn accepted_clients_that_keep_sending_do_not_lock_others_out() {
+    let address = start(Duration::from_secs(60));
+    let connect = |_| {
+        let mut client = TcpStream::connect(address).unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\nContent-Length: 99999\r\n\r\n").unwrap_or_default();
+        client
+    };
+    let clients: Vec<_> = (0..80).map(connect).collect();
+    while_trickling(&clients, || {
+        for _ in 0..12 {
+            let started = Instant::now();
+            assert!(ask(address, "GET / HTTP/1.1\r\n\r\n").contains("200 OK"));
+            assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+            thread::sleep(Duration::from_millis(200));
+        }
+    });
+}
