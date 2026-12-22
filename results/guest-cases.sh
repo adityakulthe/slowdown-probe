@@ -10,6 +10,11 @@
 # CASES="idle"     only these cases
 # Q=50000          CPU limit in microseconds per 100 ms, where a case says "limit Q"
 # N=4              busy loops of the neighbour
+# On a machine with systemd, run it in a unit with Delegate=yes (systemd-run -p Delegate=yes ...). Otherwise systemd can
+# switch the CPU limits off in the middle of the run. The script stops when it sees that.
+# The cases steal, stealone, stealquiet, stealnb and steallimit are not in the default list. They need a machine whose
+# provider really holds its CPUs back, for example an AWS T3 in "standard" credit mode without credits.
+#
 # DISK is only read. Every case prints what a right answer is. That line was written before the run.
 set -u
 PROBE=${PROBE:-/bin/slowdown-probe} DISK=${DISK:-/dev/vda} Q=${Q:-50000} N=${N:-4}
@@ -106,13 +111,34 @@ case_hostview() { say "whole machine visible: box runs 2 loops and sees the cgro
 case_onepause() { say "one short pause: own limit 2 cores on 4 CPUs, box runs 1 loop and once 4 short jobs at the same time, no neighbour" "no slowdown seen"
   make box 0-3 "200000 100000"; enter box "$(spin 1) (sleep 5; for t in 1 2 3 4; do ($(job 40000)) & done; wait) & $(probe)"; }
 
+case_steal() { say "real steal: the provider holds back the machine's CPUs, box runs 4 loops on 4 CPUs, no neighbour" "steal, or cannot tell with steal named; no neighbour and no limit blamed"
+  make box 0-3; enter box "$(spin 4) $(probe)"; }
+case_stealone() { say "real steal, box runs 1 loop on CPUs 0-1 while 2 loops outside on CPUs 2-3 use up the machine's share" "steal, or cannot tell with steal named; not others alone"
+  make box 0-1; near 2-3 2; enter box "$(spin 1) $(probe)"; }
+case_stealquiet() { say "real steal, quiet box: only the probe, 4 loops outside on all 4 CPUs" "cannot tell, only the probe ran; or others and steal; no limit blamed"
+  make box 0-3; near 0-3 4; enter box "$(probe)"; }
+case_stealnb() { say "real steal and neighbour: box runs 2 loops, neighbour $N, same 2 CPUs" "others and steal, one of them may be a doubt"
+  make box 0-1; near 0-1 $N; enter box "$(spin 2) $(probe)"; }
+case_steallimit() { say "real steal and own limit $Q: box runs 2 loops on CPUs 0-1, 2 loops outside on CPUs 2-3" "own limit; steal at least as a doubt if it is large"
+  make box 0-1 "$Q 100000"; near 2-3 2; enter box "$(spin 2) $(probe)"; }
+
+case_halfnb() { say "own limit 0.2 cores and a half-busy neighbour: box runs 1 loop tied to CPU 0 of 0-3, neighbour 1 loop with limit 0.45 cores on CPU 0" "own limit; others at least as a doubt"
+  make box 0-3 "20000 100000"; make near 0; echo "45000 100000" > $CG/near/cpu.max; enter near "$(spin 1) wait" &
+  enter box "taskset -c 0 sh -c 'while :; do :; done' & $(probe)"; }
+case_halfin() { say "limit inside and a half-busy neighbour elsewhere: inner group with limit 0.2 cores on CPU 0; short jobs tied to CPU 1, where a neighbour runs 1 loop with limit 0.4 cores" "limit inside; others at least as a doubt"
+  make box 0-3; make near 1; echo "40000 100000" > $CG/near/cpu.max; enter near "$(spin 1) wait" &
+  I=$(inner "20000 100000"); enter box "taskset -c 1 sh -c 'while :; do i=0; while [ \$i -lt 20000 ]; do i=\$((i+1)); done; sleep 0.05; done' & $I" probe; }
+
+# systemd may switch controllers off again; then limits and CPU sets are silently ignored.
+controls() { for c_ in cpu cpuset io memory; do grep -qw $c_ $CG/cgroup.subtree_control || { echo "STOP: the $c_ controller was switched off; run this in a unit with Delegate=yes"; stop; exit 1; }; done; }
+
 echo "kernel: $(uname -srm)"
 echo "CPUs: $(nproc)"
 echo "commit: ${COMMIT:-not given}"
 echo "program: $(sha256sum $PROBE | cut -d' ' -f1)"
 echo "parameters: Q=$Q N=$N"
-ALL="idle neigh quietn away limit both above threads disk small burst spare abovenb abovelow wide widenb tiny nested nestednb frozen crowd serve memory onecpu weight hostview onepause"
+ALL="idle neigh quietn away limit both above threads disk small burst spare abovenb abovelow wide widenb tiny nested nestednb frozen crowd serve memory onecpu weight hostview onepause halfnb halfin"
 for ROUND in ${ROUNDS:-1 2 3}; do
   FMT=--json; [ $ROUND != 1 ] || FMT=
-  for c in ${CASES:-$ALL}; do case_$c; stop; done
+  for c in ${CASES:-$ALL}; do echo "--- stat before"; grep ^cpu /proc/stat; controls; case_$c; controls; echo "--- stat after"; grep ^cpu /proc/stat; stop; done
 done 2>&1
