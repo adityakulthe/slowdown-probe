@@ -68,7 +68,8 @@ impl Cause {
             }
             Self::HypervisorSteal => {
                 "The machine under this container is virtual and did not get all the CPU time it \
-                 asked for. The cause can be other virtual machines or a cap on this one."
+                 asked for. The cause can be other virtual machines or a cap on this one. The lost \
+                 time is counted for the whole machine, so it may have hit other work on it."
             }
         }
     }

@@ -187,3 +187,13 @@ fn old_kernels_without_a_cpu_full_line_are_read() {
     let p = t.source().sample(Duration::ZERO).cpu_pressure.unwrap();
     assert_eq!(p, Pressure { some: Duration::from_micros(5), full: None });
 }
+
+#[test]
+fn a_host_that_has_been_up_for_years_is_read() {
+    let mut files = v2_files();
+    // More 10 ms ticks than 32 bits hold: about 579 days of idle time on one CPU.
+    let stat = STAT.replace("300 10", "5000000000 10");
+    files[0] = ("proc/stat", &stat);
+    let host = Tree::new("uptime", &files).source().sample(Duration::ZERO).host.unwrap();
+    assert_eq!(host[&1].idle, Duration::from_millis(50_000_000_100));
+}

@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::sample::{CpuTime, Missing, Pressure, Reading, Sample, Throttle};
 
 /// `/proc/stat` counts in `USER_HZ`, which is 100 per second on x86 and Arm Linux.
-const TICK: Duration = Duration::from_millis(10);
+const TICK_MILLIS: u64 = 10;
 
 /// Where the kernel files are. Tests point it at a copy.
 #[derive(Debug, Clone)]
@@ -100,12 +100,14 @@ impl Source {
             let mut words = line.split_ascii_whitespace();
             let id = words.next().and_then(|w| w.strip_prefix("cpu")).and_then(|w| w.parse().ok());
             let Some(id) = id.filter(|id| allowed.contains(id)) else { continue };
-            let ticks: Vec<u32> = words.map_while(|w| w.parse().ok()).collect();
+            let ticks: Vec<u64> = words.map_while(|w| w.parse().ok()).collect();
             // user nice system idle iowait irq softirq steal; guest time is already in user.
             let [user, nice, system, idle, iowait, irq, softirq, steal, ..] = ticks[..] else {
                 return Err(bad());
             };
-            let time = |ticks: &[u32]| ticks.iter().map(|t| TICK * *t).sum();
+            let time = |ticks: &[u64]| -> Duration {
+                ticks.iter().map(|t| Duration::from_millis(t.saturating_mul(TICK_MILLIS))).sum()
+            };
             cpus.insert(
                 id,
                 CpuTime {
