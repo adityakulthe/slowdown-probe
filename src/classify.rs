@@ -175,10 +175,9 @@ const OTHERS_SHARE: f64 = 0.20;
 const HOST_IDLE_MAX: f64 = 0.50;
 /// ... or for one that is only long compared with the little work the container did.
 const HOST_IDLE_MAX_SMALL: f64 = 0.20;
-/// Above this idle share, others are not even suspected of adding to the pauses of a limit ...
+/// Above this idle share of the host, others are suspected of adding to the pauses of a limit only
+/// on those CPUs that were idle for less than the same share.
 const ROOM_FOR_ALL: f64 = 0.70;
-/// ... except on single CPUs that were idle for less than this share.
-const ROOM_ON_A_CPU: f64 = 0.30;
 /// The application did nothing when it used less than this share of the window.
 const APP_IDLE: f64 = 0.002;
 /// The 90th percentile of the loop's work unit over its best time.
@@ -197,7 +196,7 @@ const BUSY_DISK: Duration = Duration::from_millis(20);
 /// A disk that takes longer than this for each operation is not believed.
 const SLOWEST_DISK: Duration = Duration::from_millis(200);
 /// A thread that waited for less than this share of the window was not just idle.
-const IDLE_THREAD: f64 = 0.75;
+const IDLE_THREAD: f64 = 0.98;
 /// The longest period that the kernel accepts for a CPU limit.
 const LONGEST_PERIOD: Duration = Duration::from_secs(1);
 
@@ -368,17 +367,24 @@ impl Found<'_> {
         if let Ok(p) = &n.io_pressure {
             let operations = n.disk_operations.as_ref().map_or(0, |o| *o);
             let operations = u32::try_from(operations).unwrap_or(u32::MAX);
-            if n.matters(p.some) && BUSY_DISK.saturating_mul(operations) >= p.some {
+            if n.matters(p.some) {
                 let at_least = p.some.min(FAST_DISK.saturating_mul(operations));
-                self.cause(Cause::DiskWait, Range { at_least, at_most: p.some });
+                let by_disk = BUSY_DISK.saturating_mul(operations) >= p.some;
+                if by_disk {
+                    self.cause(Cause::DiskWait, Range { at_least, at_most: p.some });
+                }
                 // An idle thread that uses `io_uring` waits nearly all the time.
                 let long = |wait| share(wait, n.window) >= WINDOW_SHARE;
-                let nearly_always = share(n.longest_wait_in(p.some), n.window) >= IDLE_THREAD;
-                if nearly_always && long(p.some) && !long(at_least) {
+                let longest = n.if_on_one_cpu(p.some, n.longest_wait_in(p.some));
+                let maybe_idle = share(longest, n.window) >= IDLE_THREAD && !long(at_least);
+                // A wait for memory that is named itself explains an equal wait for the disk.
+                let by_memory = n
+                    .memory_pressure
+                    .as_ref()
+                    .is_ok_and(|m| n.matters(m.some) && !n.matters(p.some.saturating_sub(m.some)));
+                if !by_memory && (!by_disk || (maybe_idle && long(p.some))) {
                     self.doubt(Unclear::IoWithoutDisk, up_to(p.some));
                 }
-            } else if n.matters(p.some) {
-                self.doubt(Unclear::IoWithoutDisk, up_to(p.some));
             } else if SLOWEST_DISK.saturating_mul(operations) >= p.some {
                 low.push(p.some);
             }
@@ -521,8 +527,8 @@ impl Numbers {
             self.host.as_ref().ok().filter(|h| share(h.idle, h.total()) >= ROOM_FOR_ALL)
         {
             // The work may be tied to one CPU, so the idle time of the others does not help it.
-            let full = h.each.iter().filter(|c| share(c.idle, c.total()) < ROOM_ON_A_CPU);
-            others = others.min(full.map(|c| c.busy).sum());
+            let used = h.each.iter().filter(|c| share(c.idle, c.total()) < ROOM_FOR_ALL);
+            others = others.min(used.map(|c| c.busy).sum());
         }
         self.without_our_limits(wait).min(others)
     }

@@ -88,7 +88,7 @@ impl Cause {
                 "Work in this container was waiting for disk. This does not say why the disk was \
                  slow. A low memory limit can cause it too, by making the kernel read files again. \
                  Threads that wait for new requests with io_uring are counted as well, \
-                 so the lower size is only what a fast disk needs for the counted operations."
+                 so the lower size is all that the counted operations can prove."
             }
             Self::HypervisorSteal => {
                 "The machine under this container is virtual and did not get all the CPU time it \
@@ -173,9 +173,9 @@ impl Unclear {
                  CPUs. So it is not known how much of the wait came from the limit."
             }
             Self::MixedWithLimit => {
-                "The host's CPUs were also busy with other work. Waits because of that overlap \
-                 with the limit's pauses, so this tool cannot say if others slowed the container \
-                 as well."
+                "Other work ran on some of the host's CPUs. It slowed this container only if the \
+                 container needed the same CPUs, for example because it is tied to them. Such \
+                 waits overlap with the limit's pauses, so this tool cannot tell."
             }
             Self::WaitNotSplit => {
                 "There was CPU wait, but this kernel does not report whether it came from inside \

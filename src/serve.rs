@@ -13,8 +13,8 @@ use crate::report;
 use crate::work::{measure, Work};
 
 const MAX_REQUEST: usize = 16 * 1024;
-/// Connections with no whole request yet, refused, or already answered. A new one pushes out the
-/// oldest.
+/// Connections with no whole request yet, or already answered. A new one pushes out the oldest
+/// answered one, or the oldest of all when none is answered.
 const MAX_WAITING: usize = 16;
 /// All connections, also those that are being answered.
 const MAX_CONNECTIONS: usize = 64;
@@ -72,8 +72,16 @@ pub fn serve(listener: &TcpListener, source: Source, window: Duration) -> io::Re
 }
 
 /// The open connections. `Some` holds one that a new connection may push out.
+type Open = BTreeMap<u64, Option<Waiting>>;
+
 #[derive(Clone, Default)]
-struct Clients(Arc<Mutex<BTreeMap<u64, Option<TcpStream>>>>);
+struct Clients(Arc<Mutex<Open>>);
+
+struct Waiting {
+    stream: TcpStream,
+    /// Its answer is sent, so it loses nothing when it is pushed out.
+    answered: bool,
+}
 
 /// The place of one connection. It is free again when this is dropped.
 struct Place {
@@ -88,22 +96,26 @@ impl Clients {
         if open.len() >= MAX_CONNECTIONS {
             return None;
         }
-        push_out_the_oldest(&mut open);
+        push_out_one(&mut open, true);
         let id = open.last_key_value().map_or(0, |(id, _)| id + 1);
-        open.insert(id, Some(stream));
+        open.insert(id, Some(Waiting { stream, answered: false }));
         drop(open);
         Some(Place { clients: self.clone(), id })
     }
 }
 
-/// Makes room for one more connection that can be pushed out.
-fn push_out_the_oldest(open: &mut BTreeMap<u64, Option<TcpStream>>) {
+/// Makes room for one more connection that can be pushed out. An unfinished request is only lost
+/// for a new connection, not for one that is already answered.
+fn push_out_one(open: &mut Open, for_a_new_one: bool) {
     let mut waiting: Vec<_> = open.values_mut().filter(|c| c.is_some()).collect();
-    if waiting.len() >= MAX_WAITING {
+    if waiting.len() < MAX_WAITING {
+        return;
+    }
+    let answered = waiting.iter().position(|c| c.as_ref().is_some_and(|c| c.answered));
+    let which = answered.or(for_a_new_one.then_some(0));
+    if let Some(oldest) = which.and_then(|i| waiting.get_mut(i)).and_then(|c| c.take()) {
         // Its thread then sees the end of the stream and stops.
-        if let Some(oldest) = waiting.first_mut().and_then(|c| c.take()) {
-            oldest.shutdown(Shutdown::Both).unwrap_or_default();
-        }
+        oldest.stream.shutdown(Shutdown::Both).unwrap_or_default();
     }
 }
 
@@ -114,12 +126,14 @@ impl Place {
         open.insert(self.id, None);
     }
 
-    /// The page is sent, so a new connection may push this one out again.
+    /// The answer is sent, so a new connection may push this one out, before any unfinished one.
     fn release(&self, stream: &TcpStream) -> io::Result<()> {
         let stream = stream.try_clone()?;
         let mut open = self.clients.0.lock().unwrap_or_else(PoisonError::into_inner);
-        push_out_the_oldest(&mut open);
-        open.insert(self.id, Some(stream));
+        // A refused one has its place already, unless it was pushed out.
+        open.insert(self.id, None);
+        push_out_one(&mut open, false);
+        open.insert(self.id, Some(Waiting { stream, answered: true }));
         Ok(())
     }
 }
@@ -170,9 +184,7 @@ fn answer(
     }
     // Closing with unread data can make the client lose the answer.
     stream.shutdown(Shutdown::Write)?;
-    if accepted {
-        place.release(stream)?;
-    }
+    place.release(stream)?;
     drain(stream)
 }
 

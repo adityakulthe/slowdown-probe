@@ -196,3 +196,28 @@ fn accepted_clients_that_keep_sending_do_not_lock_others_out() {
         }
     });
 }
+
+#[test]
+fn answered_clients_that_close_late_do_not_push_out_an_unfinished_request() {
+    for answered in [16, 20, 40] {
+        let address = start(Duration::from_secs(60));
+        let mut slow = TcpStream::connect(address).unwrap();
+        slow.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+        thread::sleep(Duration::from_millis(50));
+        // Half of them are refused, which is an answer too.
+        let late: Vec<_> = (0..answered)
+            .map(|i| {
+                let mut client = TcpStream::connect(address).unwrap();
+                let method = if i % 2 == 0 { "GET" } else { "POST" };
+                write!(client, "{method} /metrics HTTP/1.1\r\n\r\n").unwrap();
+                client.read_to_string(&mut String::new()).unwrap();
+                client
+            })
+            .collect();
+        slow.write_all(b"\r\n").unwrap();
+        let mut page = String::new();
+        slow.read_to_string(&mut page).unwrap();
+        assert!(page.contains("200 OK"), "{answered}: {page}");
+        drop(late);
+    }
+}

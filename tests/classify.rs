@@ -1178,3 +1178,150 @@ fn a_short_pause_by_another_limit_is_mentioned() {
     assert_eq!(causes(&r), [Cause::CpuLimitAbove], "{r:?}");
     assert!(!says(&r, "too briefly"), "{}", text(&r));
 }
+
+// The fourth review: a neighbour on a CPU that was not full, and slow disks that are not idle
+// threads. The numbers of the first two tests are from simulated runs.
+
+/// Newest kernel, 6.1 and 5.10: which of the two CPU signals exist.
+fn on_every_kernel(w: Window) -> [(Window, Unclear); 3] {
+    let old = Window { throttled_any_level: None, ..w };
+    let oldest = Window { cpu_full: None, ..old };
+    [(w, Unclear::MixedWithLimit), (old, Unclear::MixedWithLimit), (oldest, Unclear::WaitNotSplit)]
+}
+
+#[test]
+fn a_neighbour_that_shares_a_half_used_cpu_is_not_hidden_by_a_limit_on_a_helper() {
+    // The helper is on the first CPU. The app works in bursts on the second one, where a neighbour
+    // uses 40 to 50% of the time. The app lost 1.2 to 1.8 s to it and nothing to a limit.
+    for (app, others, cpu_some) in [(2_000, 4_000, 6_200), (1_500, 5_000, 6_450)] {
+        for cpus in [4, 16, 64] {
+            let w = Window {
+                cpus,
+                used: 2_200 + app,
+                others,
+                throttled_inside: 8_000,
+                cpu_some,
+                cpu_full: Some(cpu_some),
+                ..QUIET
+            };
+            for (w, what) in on_every_kernel(w) {
+                let r = uneven(w, &[(2_000, 0), (app + others, 0)]);
+                assert_eq!(causes(&r), [Cause::LimitInside], "{cpus}: {r:?}");
+                assert_eq!(r.verdict, Verdict::CauseFound, "{cpus}: {r:?}");
+                assert!(doubt(&r, what) >= 1_800, "{cpus}: {r:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_neighbour_that_shares_a_half_used_cpu_is_not_hidden_by_an_own_limit() {
+    // The app lost 1.62 s to a neighbour that uses 45% of its CPU, and 6.58 s to its own limit.
+    for (cpus, cpu_some) in [(4, 7_380), (16, 7_350)] {
+        let w = Window {
+            cpus,
+            used: 2_000,
+            others: 4_500,
+            throttled: 7_580,
+            paused_periods: 100,
+            throttled_any_level: Some(7_580),
+            cpu_some,
+            cpu_full: Some(cpu_some),
+            loop_wait: 1_000,
+            ..QUIET
+        };
+        for (w, what) in on_every_kernel(w) {
+            let r = uneven(w, &[(100, 0), (6_300, 0)]);
+            assert_eq!(causes(&r), [Cause::OwnCpuLimit], "{cpus}: {r:?}");
+            assert_eq!(r.verdict, Verdict::CauseFound, "{cpus}: {r:?}");
+            assert!(doubt(&r, what) >= 1_620, "{cpus}: {r:?}");
+        }
+    }
+}
+
+#[test]
+fn a_little_work_on_every_cpu_does_not_blur_a_clear_limit() {
+    for others_on_each in [100, 500, 1_500] {
+        let w = Window { cpus: 64, others: 64 * others_on_each, ..LIMITED };
+        for (w, _) in on_every_kernel(w) {
+            let r = w.report();
+            assert_eq!((causes(&r), unclear(&r)), (vec![Cause::OwnCpuLimit], vec![]), "{r:?}");
+        }
+    }
+}
+
+#[test]
+fn the_doubt_about_a_neighbour_beside_a_limit_is_not_a_claim_about_the_whole_host() {
+    let r = Window { cpus: 64, used: 4_200, others: 4_000, throttled_inside: 8_000, ..QUIET };
+    let r =
+        uneven(Window { cpu_some: 6_200, cpu_full: Some(6_200), ..r }, &[(2_000, 0), (6_000, 0)]);
+    let text = text(&r);
+    assert!(text.contains("tied to") && !text.contains("CPUs were also busy"), "{text}");
+}
+
+#[test]
+fn a_slow_disk_is_not_doubted_when_no_thread_waited_all_the_time() {
+    // One thread that reads one block after another and works a little in between.
+    for cpus in [1, 2, 4, 16] {
+        for disk_operations in [4_500, 1_800, 900, 450] {
+            let w = Window { cpus, used: 800, io_some: 9_000, disk_operations, ..QUIET };
+            let r = w.report();
+            assert_eq!((causes(&r), unclear(&r)), (vec![Cause::DiskWait], vec![]), "{cpus}: {r:?}");
+        }
+    }
+    // Averages that are too low for a thread that always waits, even if all of it was on one CPU.
+    for (cpus, used, io_some, disk_operations) in [
+        (1, 1_700, 7_400, 1_000),
+        (1, 5_200, 5_000, 2_000),
+        (4, 20_200, 2_500, 1_000),
+        (8, 60_200, 1_000, 200),
+        (8, 60_200, 1_000, 2_000),
+        (16, 120_200, 600, 300),
+    ] {
+        let r = Window { cpus, used, io_some, disk_operations, ..QUIET }.report();
+        assert_eq!((causes(&r), unclear(&r)), (vec![Cause::DiskWait], vec![]), "{cpus}: {r:?}");
+    }
+}
+
+#[test]
+fn an_idle_thread_beside_a_busy_app_is_still_doubted() {
+    // It waits all the time on one CPU, and the app keeps the other CPUs busy.
+    for cpus in [2_u32, 4, 8, 16] {
+        let used = u64::from(cpus - 1) * 10_000;
+        let io_some = 10_000 / u64::from(cpus);
+        let r = Window { cpus, used, others: 0, io_some, disk_operations: 300, ..QUIET }.report();
+        assert_eq!(causes(&r), [Cause::DiskWait], "{cpus}: {r:?}");
+        assert_eq!(r.verdict, Verdict::PartlyExplained, "{cpus}: {r:?}");
+        assert!(doubt(&r, Unclear::IoWithoutDisk) > 0, "{cpus}: {r:?}");
+    }
+}
+
+#[test]
+fn a_disk_wait_that_is_also_a_memory_wait_does_not_blur_it() {
+    for (cpus, used, memory_some, disk_operations) in [
+        (1, 1_700, 8_000, 2_000),
+        (1, 300, 9_700, 2_000),
+        (2, 8_200, 5_000, 2_000),
+        (2, 3_200, 8_500, 3_000),
+        (4, 20_200, 3_000, 1_500),
+        (2, 300, 9_800, 1_000),
+    ] {
+        let w = Window { cpus, used, disk_operations, memory_some, ..QUIET };
+        let r = Window { io_some: memory_some, ..w }.report();
+        assert_eq!(causes(&r), [Cause::DiskWait, Cause::MemoryWait], "{r:?}");
+        assert_eq!((r.verdict, unclear(&r)), (Verdict::CauseFound, vec![]), "{r:?}");
+    }
+    // Most of this wait is not a memory wait, so it still needs the doubt.
+    let w = Window { io_some: 9_900, disk_operations: 1_000, memory_some: 2_000, ..QUIET };
+    assert_eq!(unclear(&w.report()), [Unclear::IoWithoutDisk], "{:?}", w.report());
+    // A small memory wait that is not named must not take the doubt away.
+    let w = Window { used: 3_200, io_some: 600, disk_operations: 10, memory_some: 300, ..QUIET };
+    assert_eq!(unclear(&w.report()), [Unclear::IoWithoutDisk], "{:?}", w.report());
+}
+
+#[test]
+fn the_low_end_of_a_disk_wait_is_called_what_the_operations_prove() {
+    let r = Window { io_some: 9_900, disk_operations: 6_000, ..QUIET }.report();
+    assert_eq!(causes(&r), [Cause::DiskWait], "{r:?}");
+    assert!(text(&r).contains("lower size is all that the counted operations can prove"));
+}
