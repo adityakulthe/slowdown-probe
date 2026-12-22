@@ -1,0 +1,190 @@
+//! The reader against small copies of `/proc` and `/sys/fs/cgroup`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use slowdown_probe::read::Source;
+use slowdown_probe::sample::{Missing, Pressure, Throttle};
+
+/// A directory that is removed when the test ends.
+struct Tree(PathBuf);
+
+impl Tree {
+    fn new(name: &str, files: &[(&str, &str)]) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("slowdown-probe-{}-{name}", std::process::id()));
+        for (path, text) in files {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        Self(dir)
+    }
+
+    fn source(&self) -> Source {
+        Source { proc: self.0.join("proc"), cgroup: self.0.join("cg") }
+    }
+
+    fn path(&self, p: impl AsRef<Path>) -> PathBuf {
+        self.0.join(p)
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+const STAT: &str = "cpu  60 0 20 900 40 3 7 50 0 0
+cpu0 10 1 5 400 20 1 2 0 0 0
+cpu1 20 0 5 300 10 1 2 30 5 0
+cpu3 30 0 10 200 10 1 3 20 0 0
+intr 1 2 3
+";
+const STATUS: &str = "Name:\tx\nCpus_allowed:\ta\nCpus_allowed_list:\t1-1,3\n";
+const V2_STAT: &str = "usage_usec 1500000\nuser_usec 1\nsystem_usec 2\nnr_periods 40\n\
+                       nr_throttled 6\nthrottled_usec 250000\nnr_bursts 0\nburst_usec 0\n";
+const PRESSURE: &str = "some avg10=1.00 avg60=0.00 avg300=0.00 total=8053\n\
+                        full avg10=0.00 avg60=0.00 avg300=0.00 total=7001\n";
+
+fn v2_files() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("proc/stat", STAT),
+        ("proc/self/status", STATUS),
+        ("proc/self/mountinfo", "1 2 0:5 / /proc rw - proc proc rw\n"),
+        ("proc/self/cgroup", "0::/\n"),
+        ("proc/thread-self/schedstat", "5000000 2000000 17\n"),
+        ("cg/cgroup.type", "domain\n"),
+        ("cg/cpu.stat", V2_STAT),
+        ("cg/cpu.stat.local", "throttled_usec 260000\n"),
+        ("cg/cpu.max", "50000 100000\n"),
+        ("cg/cpu.pressure", PRESSURE),
+        ("cg/io.pressure", PRESSURE),
+    ]
+}
+
+#[test]
+fn reads_a_cgroup_v2_container() {
+    let t = Tree::new("v2", &v2_files());
+    let s = t.source().sample(Duration::from_secs(9));
+    assert_eq!(s.at, Duration::from_secs(9));
+    assert_eq!(s.used, Ok(Duration::from_millis(1_500)));
+    assert_eq!(s.limit_millicores, Ok(Some(500)));
+    let throttle = Throttle { periods: 40, throttled_periods: 6, time: Duration::from_millis(250) };
+    assert_eq!(s.throttle, Ok(throttle));
+    assert_eq!(s.throttled_any_level, Ok(Duration::from_millis(260)));
+    let p =
+        Pressure { some: Duration::from_micros(8_053), full: Some(Duration::from_micros(7_001)) };
+    assert_eq!(s.cpu_pressure, Ok(p));
+    assert_eq!(s.io_pressure, Ok(p));
+
+    // Only CPUs 1 and 3 are allowed. Guest time is inside user time and must not count twice.
+    let host = s.host.unwrap();
+    assert_eq!(host.keys().copied().collect::<Vec<_>>(), [1, 3]);
+    assert_eq!(host[&1].busy, Duration::from_millis(280));
+    assert_eq!(host[&1].idle, Duration::from_millis(3_100));
+    assert_eq!(host[&1].iowait, Duration::from_millis(100));
+    assert_eq!(host[&1].steal, Duration::from_millis(300));
+}
+
+#[test]
+fn no_limit_is_not_the_same_as_unknown_limit() {
+    let mut files = v2_files();
+    files.push(("cg/cpu.max", "max 100000\n"));
+    let t = Tree::new("nolimit", &files);
+    assert_eq!(t.source().sample(Duration::ZERO).limit_millicores, Ok(None));
+    fs::remove_file(t.path("cg/cpu.max")).unwrap();
+    assert!(t.source().sample(Duration::ZERO).limit_millicores.is_err());
+}
+
+#[test]
+fn follows_the_path_when_the_whole_tree_is_visible() {
+    let mut files = v2_files();
+    files.retain(|(p, _)| !p.starts_with("cg/") && *p != "proc/self/cgroup");
+    files.extend([
+        ("proc/self/cgroup", "0::/box/one\n"),
+        ("cg/cpu.stat", "usage_usec 99\n"),
+        ("cg/box/one/cgroup.type", "domain\n"),
+        ("cg/box/one/cpu.stat", V2_STAT),
+    ]);
+    let t = Tree::new("nested", &files);
+    let s = t.source().sample(Duration::ZERO);
+    assert_eq!(s.used, Ok(Duration::from_millis(1_500)));
+    assert!(matches!(s.cpu_pressure, Err(Missing::Unreadable { .. })), "{:?}", s.cpu_pressure);
+}
+
+#[test]
+fn the_machines_root_cgroup_is_not_a_container() {
+    let mut files = v2_files();
+    files.retain(|(p, _)| *p != "cg/cgroup.type");
+    let t = Tree::new("root", &files);
+    let s = t.source().sample(Duration::ZERO);
+    assert_eq!(s.used, Err(Missing::RootCgroup));
+    assert_eq!(s.throttle, Err(Missing::RootCgroup));
+    assert_eq!(s.cpu_pressure, Err(Missing::RootCgroup));
+}
+
+#[test]
+fn reads_what_cgroup_v1_has() {
+    let t = Tree::new(
+        "v1",
+        &[
+            ("proc/self/cgroup", "5:cpu,cpuacct:/docker/abc\n3:memory:/docker/abc\n0::/x\n"),
+            ("cg/cpu,cpuacct/cpu.stat", "nr_periods 9\nnr_throttled 4\nthrottled_time 7000000\n"),
+            ("cg/cpu,cpuacct/cpuacct.usage", "8000000\n"),
+            ("cg/cpu,cpuacct/cpu.cfs_quota_us", "-1\n"),
+            ("cg/cpu,cpuacct/cpu.cfs_period_us", "100000\n"),
+        ],
+    );
+    let s = t.source().sample(Duration::ZERO);
+    let throttle = Throttle { periods: 9, throttled_periods: 4, time: Duration::from_millis(7) };
+    assert_eq!(s.throttle, Ok(throttle));
+    assert_eq!(s.used, Ok(Duration::from_millis(8)));
+    assert_eq!(s.limit_millicores, Ok(None));
+    assert_eq!(s.cpu_pressure, Err(Missing::CgroupV1));
+    assert_eq!(s.throttled_any_level, Err(Missing::CgroupV1));
+}
+
+#[test]
+fn a_replaced_proc_stat_is_not_trusted() {
+    let mut files = v2_files();
+    files.push((
+        "proc/self/mountinfo",
+        "1 2 0:5 / /proc rw - proc proc rw\n9 1 0:50 /proc/stat /proc/stat rw shared:3 - \
+         fuse.lxcfs lxcfs rw\n",
+    ));
+    let t = Tree::new("lxcfs", &files);
+    let host = t.source().sample(Duration::ZERO).host;
+    assert!(matches!(&host, Err(Missing::Masked { by, .. }) if by == "fuse.lxcfs"), "{host:?}");
+}
+
+#[test]
+fn missing_and_broken_files_are_missing_values() {
+    let t = Tree::new("empty", &[("proc/x", "")]);
+    let s = t.source().sample(Duration::ZERO);
+    assert!(s.host.is_err() && s.used.is_err() && s.throttle.is_err());
+    assert!(s.cpu_pressure.is_err() && s.io_pressure.is_err() && s.limit_millicores.is_err());
+
+    let mut files = v2_files();
+    files.extend([
+        ("proc/stat", "cpu1 1 2 three\n"),
+        ("cg/cpu.stat", "usage_usec -5\n"),
+        ("cg/cpu.pressure", "some avg10=0.00\n"),
+        ("cg/cpu.max", "50000 0\n"),
+    ]);
+    let t = Tree::new("broken", &files);
+    let s = t.source().sample(Duration::ZERO);
+    assert!(s.host.is_err() && s.used.is_err() && s.throttle.is_err());
+    assert!(s.cpu_pressure.is_err() && s.limit_millicores.is_err());
+}
+
+#[test]
+fn old_kernels_without_a_cpu_full_line_are_read() {
+    let mut files = v2_files();
+    files.push(("cg/cpu.pressure", "some avg10=0.00 avg60=0.00 avg300=0.00 total=5\n"));
+    let t = Tree::new("nofull", &files);
+    let p = t.source().sample(Duration::ZERO).cpu_pressure.unwrap();
+    assert_eq!(p, Pressure { some: Duration::from_micros(5), full: None });
+}

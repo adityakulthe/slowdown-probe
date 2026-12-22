@@ -333,5 +333,5 @@ fn no_time_between_samples_cannot_be_classified() {
         Window { throttled: 5_000, cpu_some: 5_000, cpu_full: Some(5_000), ..QUIET }.samples();
     let r = classify(&after, &after);
     assert_eq!(r.verdict, Verdict::CannotTell);
-    assert!(r.causes.is_empty());
+    assert_eq!(r.causes.len(), 0);
 }
