@@ -10,7 +10,7 @@ host, a CPU limit, disk, memory, hypervisor steal, or "cannot tell", with the re
 Start it **in the same container as your app**. As a separate service it only measures itself. It uses 2 to 3% of one CPU.
 
 A cause is named only when a direct measurement supports it. A large wait without a known cause is always shown too.
-Example from a test below, with a limit above the container and a busy neighbour:
+Example from a test below, made with an older program, with a limit above the container and a busy neighbour:
 
     VERDICT: a CPU limit set above this container (3.7 to 7.1 s of 10.0 s); and not clear: others may have added to
     the limit's pauses (up to 1.6 s of 10.0 s)
@@ -21,18 +21,20 @@ Example from a test below, with a limit above the container and a busy neighbour
 |---|---|---|
 | Others on the host? | `cpu.pressure`: work waited and none of the container's work ran on that CPU, minus limit pauses; checked against `/proc/stat` | Who they are. It can be the host's own work. |
 | Own CPU limit, or a limit on a group inside? | `cpu.stat` | - |
-| A limit above the container? | `cpu.stat.local` (Linux 6.6 or newer) | On older kernels it cannot be told from a neighbour. The answer is then "cannot tell". |
-| Disk? | `io.pressure`, and disk traffic in `io.stat` | Why the disk was slow |
+| A limit above the container? | `cpu.stat.local` (Linux 6.6 or newer) | On older kernels it cannot be told from a neighbour. A wait is then "cannot tell", even a short one if it may hide a long wait on one CPU. |
+| Disk? | `io.pressure`, and disk traffic in `io.stat` | Why the disk was slow. Threads that wait for new requests with io_uring look like I/O wait too. With too little disk traffic to explain the wait (20 ms or more for each operation), the answer is "cannot tell". |
 | Memory? | `memory.pressure` | Which limit was too low |
-| Steal? | `/proc/stat` | A 0 can mean "none" or "not reported". It is never used as proof. |
+| Steal? | `/proc/stat` | A 0 can mean "none" or "not reported". It is never used as proof. The kernel counts steal for the whole machine, so the container's part is an estimate. |
 
 - It needs cgroup v2 and pressure files. Some systems switch those off (`psi=1` on the kernel command line switches them on). With cgroup v1 it can see little more than the container's own limit.
 - "Others on the host" does not mean that you got less than your share. The CPU weight, also shown, sets the share.
-- Pressure is an average over CPUs. On many CPUs a long wait on one of them can look small; it then says so.
+- Pressure for CPU, disk and memory is an average over CPUs. On many CPUs a long wait on one of them can look small; it then says so.
+- A size is often a range, because the numbers only set limits to it. For example, the probe's own wait may overlap with your app's.
+- One short pause by a limit is shown in the numbers, but not named as the cause.
 - When the container's own threads wait for each other, it says so and does not count that as a neighbour.
-- If it can only see a part of the container, it names that part and does not blame others.
+- If it sees the machine's whole cgroup tree (a privileged Kubernetes pod, or Docker with `--cgroupns=host`), it cannot know whether its own cgroup is the whole container. It then names that cgroup and does not blame others.
 - If the probe itself was stopped for a while (a frozen container), it says so. A pause of the whole machine may stay invisible.
-- Missing, reset or impossible numbers are "not available", never 0. Then "nothing found" becomes "cannot tell".
+- Missing, reset or impossible numbers are "not available", never 0. If the verdict needs one of them, "nothing found" becomes "cannot tell".
 - Network, databases, locks and slow code are not measured.
 - The thresholds (for example 5% of the window) are our judgement, not a standard. See `src/classify.rs`.
 
@@ -43,7 +45,8 @@ Kernel documentation: [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.
 ## Web mode
 
 It has no password. It listens on 127.0.0.1:8080, or on every address when the platform sets `PORT`.
-`--port` and `--listen` override that; use `--port` when your app already uses `PORT`. With Docker, add `--init`.
+`--port` and `--listen` override that; use `--port` when your app already uses `PORT`. The Docker image listens on every
+address, also without `PORT`. With Docker, add `--init`.
 
 ## Measured results
 
@@ -51,13 +54,15 @@ One virtual machine on a Mac: Linux 7.3.9 arm64, 4 virtual CPUs, `psi=1`. The co
 and namespaces, mostly with 2 CPUs. 23 cases, 6 runs each, 10 s windows, three sets of parameters. The rules were fixed before
 the runs. No run named a cause that was not there. Script and raw output, with program versions: `results/`.
 
+These numbers were measured with an older program; the tests have not been repeated with the current rules.
+
 | Case | Answer in 6 runs |
 |---|---|
 | No load; neighbour on other CPUs | no slowdown seen 10 of 12; **2 false alarms**: "cannot tell", the timed loop ran slower |
 | Busy neighbour (box with 2 busy loops / short jobs) | others on the host 12 of 12; in 3 a larger "not clear: its own threads" came first |
 | Busy neighbour, web mode | others 5 of 6, **1 "cannot tell"** |
 | Busy neighbour, only the probe in the box | cannot tell, only the probe ran, 6 of 6 |
-| Limit not reached, or groups inside; and a neighbour | others 9 of 12; **3 without a cause**: the box had one CPU to itself |
+| Limit not reached, or groups inside; and a neighbour | others 9 of 12; **2 "no slowdown seen", 1 "cannot tell"**: the box had one CPU to itself |
 | Own limit; short wide bursts on 4 CPUs; limit on a group inside | the right limit, 18 of 18 |
 | Own limit and neighbour (loops / wide bursts) | own limit 12 of 12; others as a cause 2, as a doubt 8, **not mentioned 2** |
 | Limit above the container | limit above 6 of 6 |
