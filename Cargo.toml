@@ -1,0 +1,47 @@
+[package]
+name = "slowdown-probe"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100.0"
+authors = ["Aditya Kulthe <kultheaditya23@gmail.com>"]
+description = "Says what slowed a Linux container over a time window, and when it cannot tell"
+license = "Apache-2.0"
+publish = false
+
+# No dependencies on purpose: this runs inside other people's containers.
+[dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unused_lifetimes = "warn"
+single_use_lifetimes = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+unused_qualifications = "warn"
+non_ascii_idents = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+let_underscore_must_use = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+exit = "deny"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

@@ -1,0 +1,5 @@
+# The linker that ships with Rust is enough for a static Linux build from any host.
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"
