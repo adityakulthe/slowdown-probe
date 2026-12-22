@@ -25,8 +25,9 @@ ip link set lo up 2>/dev/null
 
 make() { mkdir -p $CG/$1; echo "$2" > $CG/$1/cpuset.cpus; [ -z "${3:-}" ] || echo "$3" > $CG/$1/cpu.max; }
 # A container: own cgroup, own cgroup, mount and process namespaces, probe without root rights.
+# With OWN_VIEW= it sees the cgroups of the whole machine, like Docker with --cgroupns=host.
 enter() { # cgroup shell-commands [inner group to run in]
-  sh "$0" --join $CG/$1 unshare -C sh "$0" --join $CG/$1/${3:-} unshare -m -p -f sh "$0" --inside "$2"
+  sh "$0" --join $CG/$1 ${OWN_VIEW-unshare -C} sh "$0" --join $CG/$1/${3:-} unshare -m -p -f sh "$0" --inside "$2"
 }
 spin() { i=0; s=""; while [ $i -lt $1 ]; do s="$s while :; do :; done &"; i=$((i+1)); done; echo "$s"; }
 job() { echo "i=0; while [ \$i -lt $1 ]; do i=\$((i+1)); done"; }
@@ -96,13 +97,21 @@ case_serve() { say "web mode under a neighbour: box runs 2 loops, neighbour $N, 
   enter box "$(spin 2) $DROP $PROBE --serve --port 8099 --window 10s & sleep 13; wget -qO- http://127.0.0.1:8099/ | head -8; wget -qO- http://127.0.0.1:8099/metrics | grep ' 1\$'"; }
 case_memory() { say "memory: box runs a program that needs 100 MB with memory.high at 30 MB, no neighbour" "memory"
   make box 0-1; echo 30M > $CG/box/memory.high; enter box "while :; do head -c 100000000 /dev/zero | tail -n 1 >/dev/null; done & $(probe)"; }
+case_onecpu() { say "one CPU, groups inside: one inner group has limit 0.1 cores and runs 1 loop, another runs 1 loop without a limit, neighbour 1 loop" "others on the host, at least as a doubt; the limit inside may be named too"
+  make box 0; near 0 1; I=$(inner "10000 100000"); enter box "$(spin 1) $I" probe; }
+case_weight() { say "low CPU weight: box has weight 10 of 100 and runs 1 loop, neighbour $N, same 2 CPUs" "others on the host"
+  make box 0-1; echo 10 > $CG/box/cpu.weight; near 0-1 $N; enter box "$(spin 1) $(probe)"; }
+case_hostview() { say "whole machine visible: box runs 2 loops and sees the cgroups of the machine, neighbour $N, same 2 CPUs" "cannot tell, others not blamed, only a part could be measured"
+  make box 0-1; near 0-1 $N; OWN_VIEW=; enter box "$(spin 2) $(probe)"; unset OWN_VIEW; }
+case_onepause() { say "one short pause: own limit 2 cores on 4 CPUs, box runs 1 loop and once 4 short jobs at the same time, no neighbour" "no slowdown seen"
+  make box 0-3 "200000 100000"; enter box "$(spin 1) (sleep 5; for t in 1 2 3 4; do ($(job 40000)) & done; wait) & $(probe)"; }
 
 echo "kernel: $(uname -srm)"
 echo "CPUs: $(nproc)"
 echo "commit: ${COMMIT:-not given}"
 echo "program: $(sha256sum $PROBE | cut -d' ' -f1)"
 echo "parameters: Q=$Q N=$N"
-ALL="idle neigh quietn away limit both above threads disk small burst spare abovenb abovelow wide widenb tiny nested nestednb frozen crowd serve memory"
+ALL="idle neigh quietn away limit both above threads disk small burst spare abovenb abovelow wide widenb tiny nested nestednb frozen crowd serve memory onecpu weight hostview onepause"
 for ROUND in ${ROUNDS:-1 2 3}; do
   FMT=--json; [ $ROUND != 1 ] || FMT=
   for c in ${CASES:-$ALL}; do case_$c; stop; done
